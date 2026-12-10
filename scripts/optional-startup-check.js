@@ -122,15 +122,13 @@ async function checkPage(browser, upstreamUrl, pageName, script, phase) {
     }
     assert(proxy.intercepted > 0, `${label}: script was not intercepted`);
     if (script === 'year.js') {
-      await page.evaluate(() => {
-        const marker = document.createElement('span');
-        marker.dataset.currentYear = '';
-        marker.textContent = '1900';
-        document.body.append(marker);
-      });
+      // year.js is now color-mode only; the footer year is static HTML.
+      // Releasing the stalled script must not change the rendered footer.
+      const footerBefore = await page.evaluate(() => document.querySelector('.home-colophon, .site-footer, .utilities-footer, .mobile-footer')?.textContent?.trim() ?? '');
       proxy.release();
-      await page.waitForFunction(() => document.querySelector('body > [data-current-year]')?.textContent === String(new Date().getFullYear()),
-        null, { timeout: 5000 });
+      await page.waitForTimeout(500);
+      const footerAfter = await page.evaluate(() => document.querySelector('.home-colophon, .site-footer, .utilities-footer, .mobile-footer')?.textContent?.trim() ?? '');
+      assert.equal(footerAfter, footerBefore, `${label}: year.js changed the footer`);
     }
     console.log(`PASS ${label}`);
   } catch (error) {
@@ -189,10 +187,11 @@ async function checkMobileYear(browser, upstreamUrl, pageName, phase) {
     assert(proxy.intercepted > 0, `${label}: script was not intercepted`);
     assert.equal(await page.evaluate(() => window.__startupDOMContentLoaded), true,
       `${label}: DOMContentLoaded waited for optional year.js`);
-    await page.locator('[data-current-year]').evaluate(el => { el.textContent = '1900'; });
+    const footerBefore = await page.evaluate(() => document.querySelector('.mobile-footer')?.textContent?.trim() ?? '');
     proxy.release();
-    await page.waitForFunction(() => document.querySelector('[data-current-year]')?.textContent === String(new Date().getFullYear()),
-      null, { timeout: 5000 });
+    await page.waitForTimeout(500);
+    const footerAfter = await page.evaluate(() => document.querySelector('.mobile-footer')?.textContent?.trim() ?? '');
+    assert.equal(footerAfter, footerBefore, `${label}: year.js changed the footer`);
     if (pageName === 'mobile-resume') {
       assert.equal(await page.locator('html').getAttribute('data-color-mode'), null,
         `${label}: optional footer script overrode the résumé theme`);

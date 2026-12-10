@@ -16,6 +16,18 @@ body, html {
   color: #000000;
 }
 
+/* Align the shared footer with the résumé content container. */
+body.page-resume .site-footer {
+  max-width: 1300px;
+  padding-inline: var(--space-10);
+}
+
+@media (max-width: 1000px) {
+  body.page-resume .site-footer {
+    padding-inline: var(--space-6);
+  }
+}
+
 ::selection {
   background-color: #000000;
   color: #FFFFFF;
