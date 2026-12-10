@@ -335,6 +335,8 @@ html {
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
   color-scheme: dark;
+  /* No emoji anywhere: force text presentation for any emoji-capable glyph. */
+  font-variant-emoji: text;
 }
 
 html[data-color-mode="light"] {

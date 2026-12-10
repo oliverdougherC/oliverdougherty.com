@@ -16,7 +16,7 @@ import {
   resolveHighEnergyVisualAmplitude,
   writeSmoothedEnvelopeAmplitudes
 } from './audioFourierCore';
-import { resolveAudioPlaybackButtonState } from './audioFourierUiState';
+import { resolveAudioPlaybackButtonLabel } from './audioFourierUiState';
 import { createAudioWaveRenderer, type AudioWaveRenderer } from './audioFourierWaveRenderer';
 import type { AudioFourierSourceTransfer, AudioFourierSuccessMessage, AudioFourierWorkerRequest, AudioFourierWorkerResponse } from './audioFourierWorkerTypes';
 import { arrayBufferLikeToArrayBuffer, sliceArrayBufferView } from './bufferUtils';
@@ -502,14 +502,14 @@ export class AudioFourierController {
     this.componentSlider.disabled = !hasResult || isProcessing;
     this.playPauseButton.disabled = !hasResult || isProcessing;
     this.seekSlider.disabled = !hasResult || !['ready', 'animating', 'complete'].includes(this.state);
-    const playbackButton = resolveAudioPlaybackButtonState({
+    const label = resolveAudioPlaybackButtonLabel({
       hasResult,
       isProcessing,
       isPlaying,
       isComplete: this.state === 'complete'
     });
-    this.playPauseButton.textContent = playbackButton.label;
-    this.playPauseButton.setAttribute('aria-label', playbackButton.label);
+    this.playPauseButton.textContent = label;
+    this.playPauseButton.setAttribute('aria-label', label);
   }
 
   private onReducedMotionChange() {
