@@ -335,6 +335,8 @@ html {
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
   color-scheme: dark;
+  /* No emoji anywhere: force text presentation for any emoji-capable glyph. */
+  font-variant-emoji: text;
 }
 
 html[data-color-mode="light"] {
@@ -425,6 +427,28 @@ html {
   max-width: 1800px;
   margin: 0 auto;
   padding: 0 var(--space-10);
+}
+
+/* Shared site footer — the standard bottom-left colophon on every main page.
+   Home keeps its own richer .home-colophon; this is the plain, uniform one. */
+.site-footer {
+  width: 100%;
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 3rem var(--space-6) 2.5rem;
+  font: 400 11px/1.6 'JetBrains Mono', monospace;
+  color: var(--color-text-secondary);
+}
+
+body.schematic-mode .site-footer {
+  max-width: 1200px;
+  padding-inline: 2rem;
+}
+
+@media (max-width: 1200px) {
+  .site-footer {
+    padding-inline: var(--space-5);
+  }
 }
 
 .section {

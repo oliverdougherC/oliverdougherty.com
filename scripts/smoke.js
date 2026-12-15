@@ -49,8 +49,10 @@ function validatePages() {
 
     const html = fs.readFileSync(pagePath, 'utf8');
     assert(html.includes('<title>'), `Missing <title> tag in ${page}`);
-    if (page.startsWith('mobile/') || page === 'pages/utilities/index.html') {
-      assert(html.includes('data-current-year'), `Missing dynamic year placeholder in ${page}`);
+    const isMainPage = page !== '404.html';
+    if (isMainPage) {
+      assert(html.includes('© 2027 Oliver Dougherty') || html.includes('&copy; 2027 Oliver Dougherty'),
+        `Missing static 2027 footer colophon in ${page}`);
     }
 
     // A render-blocking Google Fonts <link> white-screens the whole page until

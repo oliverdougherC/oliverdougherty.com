@@ -243,6 +243,8 @@ html.home-stage-swap *::after {
 .contact-status.is-fading .copy-status-emphasis { opacity: 0; transition: opacity 3.4s var(--ease-smooth) 320ms; }
 .home-colophon { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; border-top: 1px solid #333; margin-top: 72px; padding-top: 20px; font: 400 11px/1.6 'JetBrains Mono',monospace; color: #777; }
 .home-colophon a { color: #aaa; font-size: 11px; text-decoration: none; }
+.contact-actions a, .home-colophon a { display: inline-flex; align-items: center; gap: 4px; }
+.home-arrow { display: block; width: 1em; height: 1em; }
 
 .mobile-home .home-header.mobile-topbar { display: block; position: sticky; padding: 0 20px; min-height: 0; border-bottom: 1px solid #222; background: #000; }
 .mobile-home .home-brand.mobile-brand { width: auto; height: auto; justify-content: flex-start; padding: 0; border: 0; font: 400 14px/1.4 'JetBrains Mono',monospace; background: none; color: #fff; }

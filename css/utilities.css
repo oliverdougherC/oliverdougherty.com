@@ -1,6 +1,8 @@
 /* Utilities workbench. Shared controls and layout belong here; tool output belongs to its renderer. */
 html[data-theme="utilities"] {
   color-scheme: light;
+  /* No emoji anywhere: force text presentation for any emoji-capable glyph. */
+  font-variant-emoji: text;
   --workbench-accent: #7050c0;
   --workbench-ink: #111;
   --workbench-muted: #646464;
@@ -43,7 +45,8 @@ body.page-utilities { color: var(--workbench-ink); background: #fff; min-height:
 .utilities-buttons a:hover, .utilities-buttons a:focus-visible { color: var(--workbench-accent); }
 .utility-index-number { align-self: center; font: 200 clamp(16px, 1.6vw, 24px)/1 'JetBrains Mono', monospace; white-space: nowrap; color: var(--workbench-muted); }
 .utility-index-name { font-size: clamp(26px, 3.35vw, 52px); font-weight: 800; letter-spacing: -.055em; line-height: 1.25; }
-.utility-index-action { justify-self: end; font: 400 34px/1 'Inter', sans-serif; color: var(--workbench-accent); transition: transform 140ms ease; }
+.utility-index-action { justify-self: end; align-self: center; display: inline-flex; color: var(--workbench-accent); transition: transform 140ms ease; }
+.utility-index-arrow { display: block; width: clamp(16px, 1.8vw, 26px); height: auto; }
 .utilities-buttons a:hover .utility-index-action { transform: translate(3px,-3px); }
 .utilities-footer { display: flex; align-items: center; justify-content: space-between; width: min(100% - 80px, 1560px); margin: 72px auto 0; padding: 24px 0; color: var(--workbench-muted); font-size: 10px; }
 
@@ -97,7 +100,8 @@ html[data-active-utility] .page-utilities { height: 100dvh; min-height: 0; displ
 .utility-dropzone--minimal:hover .dropzone-label { color: var(--workbench-accent); }
 .utility-dropzone--minimal.is-dragover { outline: 2px solid var(--workbench-accent); outline-offset: 3px; }
 .utility-dropzone-meta { display: block; min-width: 0; margin-top: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--workbench-muted); font: 400 11px/1.5 var(--workbench-ui); }
-.btn-swap-minimal { grid-column: 1 / -1; grid-row: 2; justify-self: center; width: 36px; height: 26px; padding: 0; border: 1px solid #ccc; border-radius: 3px; background: #fff; font-size: 18px !important; }
+.btn-swap-minimal { grid-column: 1 / -1; grid-row: 2; justify-self: center; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 26px; padding: 0; border: 1px solid #ccc; border-radius: 3px; background: #fff; }
+.swap-icon { display: block; width: 16px; height: 16px; }
 .btn-swap-minimal:hover { color: var(--workbench-accent); border-color: var(--workbench-accent); }
 .demo-strip-minimal { display: flex; gap: 6px; flex-wrap: wrap; padding-top: 14px; border-top: 1px solid var(--workbench-rule); }
 .demo-strip-minimal .control-label { width: 100%; margin: 0 0 2px; }

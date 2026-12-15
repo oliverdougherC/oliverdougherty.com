@@ -48,12 +48,12 @@
         <h1 class="utilities-title" id="utilitiesHeading">UTILITIES<span class="utilities-accent">.</span></h1>
       </div>
       <nav class="utilities-buttons" aria-label="Utilities">
-        <a href="#image-transform" data-utility="image-transform"><span class="utility-index-number">01 //</span><span class="utility-index-name">Image Transform</span><span class="utility-index-action" aria-hidden="true">↗</span></a>
-        <a href="#audio-fourier" data-utility="audio-fourier"><span class="utility-index-number">02 //</span><span class="utility-index-name">Fourier Reconstruction</span><span class="utility-index-action" aria-hidden="true">↗</span></a>
-        <a href="#stress-test" data-utility="stress-test"><span class="utility-index-number">03 //</span><span class="utility-index-name">Stress Test</span><span class="utility-index-action" aria-hidden="true">↗</span></a>
-        <a href="#yahtzee-keiri" data-utility="yahtzee-keiri"><span class="utility-index-number">04 //</span><span class="utility-index-name">Keiri’s Domain</span><span class="utility-index-action" aria-hidden="true">↗</span></a>
-        <a href="#lynx-reader" data-utility="lynx-reader"><span class="utility-index-number">05 //</span><span class="utility-index-name">Lynx Reader</span><span class="utility-index-action" aria-hidden="true">↗</span></a>
-        <a href="#local-assistant" data-utility="local-assistant"><span class="utility-index-number">06 //</span><span class="utility-index-name">LLM Rumen Cannula</span><span class="utility-index-action" aria-hidden="true">↗</span></a>
+        <a href="#image-transform" data-utility="image-transform"><span class="utility-index-number">01 //</span><span class="utility-index-name">Image Transform</span><span class="utility-index-action" aria-hidden="true"><svg class="utility-index-arrow" width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 12 L12 4 M5.5 4 H12 V10.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span></a>
+        <a href="#audio-fourier" data-utility="audio-fourier"><span class="utility-index-number">02 //</span><span class="utility-index-name">Fourier Reconstruction</span><span class="utility-index-action" aria-hidden="true"><svg class="utility-index-arrow" width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 12 L12 4 M5.5 4 H12 V10.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span></a>
+        <a href="#stress-test" data-utility="stress-test"><span class="utility-index-number">03 //</span><span class="utility-index-name">Stress Test</span><span class="utility-index-action" aria-hidden="true"><svg class="utility-index-arrow" width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 12 L12 4 M5.5 4 H12 V10.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span></a>
+        <a href="#yahtzee-keiri" data-utility="yahtzee-keiri"><span class="utility-index-number">04 //</span><span class="utility-index-name">Keiri’s Domain</span><span class="utility-index-action" aria-hidden="true"><svg class="utility-index-arrow" width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 12 L12 4 M5.5 4 H12 V10.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span></a>
+        <a href="#lynx-reader" data-utility="lynx-reader"><span class="utility-index-number">05 //</span><span class="utility-index-name">Lynx Reader</span><span class="utility-index-action" aria-hidden="true"><svg class="utility-index-arrow" width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 12 L12 4 M5.5 4 H12 V10.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span></a>
+        <a href="#local-assistant" data-utility="local-assistant"><span class="utility-index-number">06 //</span><span class="utility-index-name">LLM Rumen Cannula</span><span class="utility-index-action" aria-hidden="true"><svg class="utility-index-arrow" width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 12 L12 4 M5.5 4 H12 V10.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span></a>
       </nav>
     </section>
 
@@ -86,7 +86,7 @@
                       <div class="dropzone-preview" id="sourceDropzonePreview"><img id="transformSourcePreview" src="../../assets/utilities/image-transform/pattern.png" alt="" decoding="async"><span class="dropzone-label">Choose</span></div>
                       <span class="utility-dropzone-meta" id="transformSourceSelection"></span>
                     </label>
-                    <button type="button" class="btn-swap-minimal" id="transformSwapBtn" aria-label="Swap images">⇄</button>
+                    <button type="button" class="btn-swap-minimal" id="transformSwapBtn" aria-label="Swap images"><svg class="swap-icon" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M3 5.5 H12 M9.5 2.5 L12.5 5.5 L9.5 8.5 M13 10.5 H4 M6.5 7.5 L3.5 10.5 L6.5 13.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
                     <label class="utility-dropzone--minimal" id="targetDropzone">
                       <span class="control-label">Target</span>
                       <input type="file" id="transformTargetInput" accept="image/*" aria-label="Upload target image">
@@ -143,7 +143,7 @@
               <div class="utility-rail utility-rail--minimal">
                 <div class="utility-toolbar">
 
-                  <label class="utility-dropzone--minimal audio-dropzone" id="audioFourierDropzone"><span class="control-label">Audio</span><input type="file" id="audioFourierInput" accept="audio/*" aria-label="Upload audio"><span class="audio-upload-action">Choose file <span aria-hidden="true">↗</span></span><span class="utility-dropzone-meta" id="audioFourierSelection"></span></label>
+                  <label class="utility-dropzone--minimal audio-dropzone" id="audioFourierDropzone"><span class="control-label">Audio</span><input type="file" id="audioFourierInput" accept="audio/*" aria-label="Upload audio"><span class="audio-upload-action">Choose file <svg class="utility-index-arrow" width="12" height="12" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M4 12 L12 4 M5.5 4 H12 V10.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="utility-dropzone-meta" id="audioFourierSelection"></span></label>
                   <div class="utility-controls-minimal">
                     <label class="control-group-minimal"><span class="control-label">Analysis</span><select id="audioFourierQuality" class="control-select-minimal" aria-label="Analysis quality"><option value="fast">Fast</option><option value="balanced" selected="">Balanced</option><option value="detailed">Detailed</option></select></label>
                     <div class="control-actions"><button type="button" class="btn-primary-minimal" id="audioFourierGenerateBtn">Generate</button><button type="button" class="btn-secondary-minimal" id="audioFourierResetBtn">Reset</button></div>
@@ -253,7 +253,7 @@
     </section>
     <noscript><p class="workbench-status">The utilities need JavaScript enabled.</p></noscript>
   </main>
-  <footer class="utilities-footer"><span>© <span data-current-year="">2026</span> Oliver Dougherty</span></footer>
+  <footer class="utilities-footer"><span>© 2027 Oliver Dougherty</span></footer>
   <script src="../../js/year.js" async></script>
   <script src="../../js/utilities-shell.js?v=workbench-4" defer onerror="window.__utilitiesShellLoadFailed__ = true; document.getElementById('utilityEntryError')?.removeAttribute('hidden')"></script>
   <div id="utilityEntryError" class="utility-load-recovery" role="alert" hidden>

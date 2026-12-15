@@ -1,5 +1,8 @@
 /**
- * Shared footer-year utility and global color-mode toggle.
+ * Shared global color-mode toggle.
+ *
+ * The footer year is intentionally static (2027) in the HTML — this script
+ * no longer overwrites it at runtime.
  */
 
 const COLOR_MODE_STORAGE_KEY = 'od-color-mode';
@@ -12,8 +15,7 @@ const COLOR_MODE_DISABLED = (() => {
 
 applyColorMode(getInitialColorMode());
 
-function initializeFooterAndColorMode() {
-  setCurrentYear();
+function initializeColorMode() {
   if (!COLOR_MODE_DISABLED) {
     initColorModeToggle();
     window.addEventListener('storage', handleColorModeStorageSync);
@@ -22,16 +24,9 @@ function initializeFooterAndColorMode() {
 
 // This optional script may finish after DOMContentLoaded when loaded async.
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initializeFooterAndColorMode, { once: true });
+  document.addEventListener('DOMContentLoaded', initializeColorMode, { once: true });
 } else {
-  initializeFooterAndColorMode();
-}
-
-function setCurrentYear() {
-  const currentYear = String(new Date().getFullYear());
-  document.querySelectorAll('[data-current-year]').forEach((el) => {
-    el.textContent = currentYear;
-  });
+  initializeColorMode();
 }
 
 function getInitialColorMode() {

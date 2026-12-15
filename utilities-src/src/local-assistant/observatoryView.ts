@@ -85,7 +85,7 @@ export class ObservatoryView {
     this.host.dataset.historyCount = String(this.history.snapshots.length);
     this.el('[data-observation-step]').textContent = selected ? `${this.history.pinned ? 'Pinned' : this.history.preview ? 'Inspecting' : 'Step'} ${selected.step}${selected.sampled ? ` · ${tokenLabel(selected.sampled.piece)}` : ''}` : this.total ? `Prompt ${format(this.processed, 0)} / ${format(this.total, 0)}` : 'Awaiting inference';
     const live = this.el<HTMLButtonElement>('[data-observatory-live]'); live.setAttribute('aria-pressed', String(!this.history.pinned && !this.history.preview));
-    live.textContent = this.history.pinned || this.history.preview ? 'Resume live ↗' : 'Live';
+    live.textContent = this.history.pinned || this.history.preview ? 'Resume live' : 'Live';
     this.renderAttention(selected); this.renderWaterfall(selected); this.renderCandidates(selected); this.renderLens(selected);
   }
   resize(): void {

@@ -20,6 +20,12 @@ body, html {
   color: #000000;
 }
 
+/* Align the shared footer with the gallery's archive grid (1220px centered). */
+body.page-gallery .site-footer {
+  max-width: 1220px;
+  padding-inline: 0;
+}
+
 ::selection {
   background-color: #000000;
   color: #FFFFFF;
