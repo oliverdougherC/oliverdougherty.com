@@ -201,6 +201,15 @@ describe('transform core', () => {
     expect(highNeedAverage).toBeGreaterThan(lowNeedAverage);
   });
 
+  it('ranks grayscale donors by brightness even when the target is saturated', () => {
+    const source = imageFromRgbTriples([[80, 80, 80], [255, 255, 255], [0, 0, 0], [150, 150, 150]], 2, 2);
+    const target = imageFromRgbTriples([[0, 0, 255], [255, 0, 0], [0, 255, 0], [255, 255, 255]], 2, 2);
+    const first = transformPreparedImages(source, target, 5);
+    expect(Array.from(first.assignment)).toEqual([2, 0, 3, 1]);
+    expect(first.assignment).toEqual(transformPreparedImages(source, target, 5).assignment);
+    expect(() => transformPreparedImages(source, target, 5, { isCancelled: () => true })).toThrow('Transform cancelled');
+  });
+
   it('builds a cheat-aware arrival image that is materially closer to target for white-heavy sources', () => {
     const source = imageFromRgbTriples(
       [

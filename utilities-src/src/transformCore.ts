@@ -1,5 +1,6 @@
 import {
   analyzeTransformImages,
+  luma,
   weightedRgbDistance,
   weightedRgbDistanceBound,
   type TransformImageAnalysis
@@ -444,13 +445,53 @@ export function findBestAvailableSourceIndex(context: MatchingSearchContext, tar
   return bestIndex;
 }
 
+// Counting sort by brightness. Shuffle ties deterministically so broad, flat
+// target colors spread the available grays across the region instead of banding.
+function brightnessOrder(pixels: Uint32Array) {
+  const order = new Uint32Array(pixels.length);
+  const levels = new Uint8Array(pixels.length);
+  const offsets = new Uint32Array(256);
+  for (let i = 0; i < pixels.length; i++) {
+    const rgb = pixels[i];
+    levels[i] = luma(rgb >> 16, (rgb >> 8) & 255, rgb & 255);
+    offsets[levels[i]]++;
+  }
+  for (let i = 1; i < offsets.length; i++) offsets[i] += offsets[i - 1];
+  for (let i = 0; i < pixels.length; i++) order[--offsets[levels[i]]] = i;
+  let seed = 17;
+  for (let level = 0; level < offsets.length; level++) {
+    const start = offsets[level];
+    const end = offsets[level + 1] ?? order.length;
+    for (let i = end - 1; i > start; i--) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const j = start + Math.floor(seed / 4294967296 * (i - start + 1));
+      const tmp = order[i];
+      order[i] = order[j];
+      order[j] = tmp;
+    }
+  }
+  return order;
+}
+
+function rankImages(source: Uint32Array, target: Uint32Array, bits: number, analysis?: TransformImageAnalysis) {
+  // With no source hue, RGB proximity can give saturated blue a lighter
+  // donor than white. Pair the two brightness distributions directly.
+  if (analysis && source.every(rgb => rgb === (rgb & 255) * 0x010101)) {
+    validateMatchingInputs(source, target, bits);
+    const order = brightnessOrder(source);
+    let next = 0;
+    return { donors: { take: () => order[next++], evaluated: order.length }, targetOrder: brightnessOrder(target) };
+  }
+  const { donors } = createMatchingSearchContext(source, target, bits, analysis);
+  return { donors, targetOrder: resolveTargetOrder(target.length, analysis) };
+}
+
 function computePackedPixelAssignment(
-  context: MatchingSearchContext,
+  donors: Pick<DonorTree, 'take' | 'evaluated'>,
   targetOrder: Uint32Array,
   hooks?: TransformHooks
 ): PackedMatchComputation {
-  const assignment = new Uint32Array(context.targetPacked.length);
-  const donors = context.donors;
+  const assignment = new Uint32Array(targetOrder.length);
 
   const assignStartedAt = nowMs();
   for (let orderedIndex = 0; orderedIndex < targetOrder.length; orderedIndex += 1) {
@@ -495,9 +536,8 @@ export function matchPackedPixels(
   hooks?: TransformHooks,
   analysis?: TransformImageAnalysis
 ) {
-  const context = createMatchingSearchContext(sourcePacked, targetPacked, quantizationBits, analysis);
-  const targetOrder = resolveTargetOrder(targetPacked.length, analysis);
-  return computePackedPixelAssignment(context, targetOrder, hooks).assignment;
+  const { donors, targetOrder } = rankImages(sourcePacked, targetPacked, quantizationBits, analysis);
+  return computePackedPixelAssignment(donors, targetOrder, hooks).assignment;
 }
 
 export function buildResultPixels(source: PreparedImageData, assignment: Uint32Array) {
@@ -534,11 +574,10 @@ export function transformPreparedImages(
   const targetPacked = packRgbPixels(target.pixels);
   hooks?.onStageProgress?.('ranking', 0, 'Prioritizing target regions…');
   const rankStartedAt = nowMs();
-  const context = createMatchingSearchContext(sourcePacked, targetPacked, quantizationBits, analysis);
-  const targetOrder = resolveTargetOrder(targetPacked.length, analysis);
+  const { donors, targetOrder } = rankImages(sourcePacked, targetPacked, quantizationBits, analysis);
   const rankMs = nowMs() - rankStartedAt;
   hooks?.onStageProgress?.('ranking', 1, 'Target prioritization complete.');
-  const packedMatch = computePackedPixelAssignment(context, targetOrder, hooks);
+  const packedMatch = computePackedPixelAssignment(donors, targetOrder, hooks);
   hooks?.onStageProgress?.('assigning', 1, 'Donor assignment complete.');
 
   const timingsMs: TransformStageTimingsMs = {

@@ -52,7 +52,9 @@ Raster uploads normally transfer directly to the worker. For SVGs and files that
 
 ### 3. Ranking and Assignment
 
-The core matching algorithm (`transformCore.ts`) assigns each target pixel to exactly one source pixel:
+The matcher in `transformCore.ts` uses every source pixel exactly once. For grayscale sources, it sorts both images by brightness and pairs the darkest pixels first, working up to the lightest. A seeded shuffle distributes equal-brightness ties across flat areas to avoid stripes. The target supplies the shape, while the source supplies the available shades.
+
+For color sources the matcher uses RGB distance and local detail.
 
 1. Group identical RGB donors, order the groups by Morton code (interleaved RGB bits) and sort donors within each group by usefulness. A binary tree stores bounds for RGB, usefulness and near-white values in each subtree.
 2. Process targets in descending priority, breaking ties by pixel index. Each selection consumes exactly one donor. Only the path from its group to the root needs updating.
@@ -66,23 +68,13 @@ distance = ((512 + redMean) * deltaR^2) / 256 + 4 * deltaG^2 + ((767 - redMean) 
 
 ### 4. Render Plan
 
-`buildTransformRenderPlan()` in `transformRenderPlan.ts` computes the final pixel colors and tint strengths:
+After assignment, `buildTransformRenderPlan()` makes a small correction to each donor.
 
-- **Tint strength** per target pixel determines how much the assigned source pixel's color is blended toward the true target color:
-  ```
-  tint = distanceNormalized * 0.48
-        + donorDeficit * targetNeed * 0.78
-        + whiteMismatch * 0.72
-  ```
-  where `donorDeficit = 1 - usefulness` and `whiteMismatch = sourceNearWhite * (1 - targetNearWhite)`.
+1. Limit the target's RGB range (largest channel minus smallest) to the donor's range by moving its channels toward the target luma. Black, white and gray donors stay neutral even when the target is saturated.
+2. Leave a match alone if the largest channel difference is at most six levels. Increase the blend linearly over the next 48 levels. The maximum varies from 12% to 16% with target need, giving edges slightly more contrast.
+3. Reduce the blend further if any channel would change by more than 32 levels out of 255. Store the final RGB and blend weight for playback. The correction flag marks weights above 8%.
 
-- Multipliers reduce tint for good matches:
-  - `EXACT_MATCH_TINT_MULTIPLIER = 0.12` (distance < 0.025, deficit < 0.22)
-  - `CLOSE_MATCH_TINT_MULTIPLIER = 0.45` (distance < 0.08, not near-white)
-  - `FLAT_BRIGHT_TINT_MULTIPLIER = 0.42` (target is near-white with low need)
-
-- **Final pixels** are computed by mixing source and target colors using the tint strength.
-- **Cheated target pixels** flag which target positions received a tint > 0.08 (i.e., needed color correction).
+The mean blend weights for presets 1, 2 and 3 are 7.9%, 8.1% and 10.8%. These are averages across all pixels, including exact matches. Large palette differences remain visible in the result.
 
 ## Control panel and playback
 
@@ -118,7 +110,7 @@ regardless of the order in which frames were visited.
 The animation (`transformAnimation.ts`) interpolates each source pixel from its original position to its assigned target position:
 
 - **Easing**: `easeInOutCubic` for position interpolation
-- **Tint phase** uses `smoothstep(phase, 0.28, 1)` to blend from the source color to the already tinted final pixel. The blend reaches the final color at 100%.
+- **Color correction** starts at 28% and interpolates linearly from the source color to the corrected final color over the remaining 72% of playback.
 - **Draw priority**: When multiple pixels land on the same screen position during transit, a priority system determines which renders on top:
   - Stationary pixels (source == target) get priority 4
   - Pixels with shorter travel distance get higher priority
@@ -153,7 +145,7 @@ npm run build:deploy
 STATIC_ROOT="$PWD/dist" REQUIRE_DEPLOY_ARTIFACT=1 node scripts/transform-preparation-check.js
 ```
 
-For a focused rebuild use `TRANSFORM_CACHE_DEMOS=photo-340-5822 npm run utilities:cache:build`. The generator resolves real paths inside `assets/utilities/image-transform`, rejects unknown filters, stages the complete selection and rolls back earlier replacements if publication fails. It leaves unrelated entries alone. Regenerate after changing a photo, the profile or the matcher. Offline timings are zeroed so repeated generation produces identical bytes.
+For a focused rebuild use `TRANSFORM_CACHE_DEMOS=photo-340-5822 npm run utilities:cache:build`. The generator resolves real paths inside `assets/utilities/image-transform`, rejects unknown filters, stages the complete selection and rolls back earlier replacements if publication fails. It leaves unrelated entries alone. Regenerate after changing a photo, the profile, the matcher or the render plan. Offline timings are zeroed so repeated generation produces identical bytes.
 
 ### Loading and validation
 
@@ -161,7 +153,7 @@ Generate tries memory first and then the selected pair's file. The prepared path
 
 Version 2 stores seven bytes per target pixel before base64 encoding. Three bytes hold the source index and three hold exact final RGB. The remaining byte stores the tint used for collision priority, rounded to 1/255. This precision change can affect overlapping pixels during motion. Opacity and the correction flag are reconstructed. Hydration checks the key, version, dimensions, record count, checksum and one-to-one mapping. The instrument shows **Cached** on hits and worker time on live generation.
 
-The three cache files total 5,228,851 bytes. Generate requests only the selected pair’s file.
+The three cache files total 5,228,850 bytes. Generate requests only the selected pair’s file.
 
 ### Measurements
 
@@ -169,15 +161,15 @@ Median of three local Node 26.13.1 runs per pair on the same Sharp-decoded deriv
 
 | Pair | Previous core | New core | Cache bytes | Gzip estimate |
 | --- | ---: | ---: | ---: | ---: |
-| Squirrel → Lightning | 1,781 ms | 740 ms | 1,685,811 | 1,191 KB |
-| Falls → Keef | 2,497 ms | 652 ms | 1,715,068 | 1,240 KB |
-| Lighthouse → Lucki | 855 ms | 416 ms | 1,827,972 | 1,255 KB |
+| Squirrel → Lightning | 1,781 ms | 740 ms | 1,685,810 | 1,161 KB |
+| Falls → Keef | 2,497 ms | 652 ms | 1,715,068 | 1,192 KB |
+| Lighthouse → Lucki | 855 ms | 416 ms | 1,827,972 | 1,127 KB |
 
 Packaged browser results from a local static server with a fresh page per pair and previews decoded before Generate. Bytes include both images and the uncompressed cache response. These timings exclude public network latency.
 
 | Pair | Total response bytes | Chromium | WebKit |
 | --- | ---: | ---: | ---: |
-| Squirrel → Lightning | 1,866,963 | 38 ms | 43 ms |
+| Squirrel → Lightning | 1,866,962 | 38 ms | 43 ms |
 | Falls → Keef | 2,129,710 | 39 ms | 39 ms |
 | Lighthouse → Lucki | 2,015,203 | 30 ms | 46 ms |
 

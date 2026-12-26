@@ -36,15 +36,6 @@ function easeInOutCubic(value: number) {
   return value < 0.5 ? 4 * value * value * value : 1 - Math.pow(-2 * value + 2, 3) / 2;
 }
 
-function smoothstep(value: number, start: number, end: number) {
-  if (start === end) {
-    return value >= end ? 1 : 0;
-  }
-
-  const normalized = clamp((value - start) / (end - start), 0, 1);
-  return normalized * normalized * (3 - 2 * normalized);
-}
-
 function buildTargetIndexBySource(assignment: Uint32Array) {
   const targetIndexBySource = new Uint32Array(assignment.length);
 
@@ -125,7 +116,7 @@ export function renderTransformAnimationPixels(
 
   const easedPhase = easeInOutCubic(resolvedPhase);
   // The render plan has already applied the donor-specific tint to finalPixels.
-  const tintPhase = smoothstep(resolvedPhase, 0.28, 1);
+  const tintPhase = clamp((resolvedPhase - 0.28) / (1 - 0.28), 0, 1);
 
   for (let sourceIndex = 0; sourceIndex < state.targetIndexBySource.length; sourceIndex += 1) {
     const targetIndex = state.targetIndexBySource[sourceIndex];

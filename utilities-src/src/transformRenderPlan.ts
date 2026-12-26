@@ -1,5 +1,4 @@
-import { analyzeTransformImages, weightedRgbDistance, type TransformImageAnalysis } from './transformIntelligence';
-import { packRgbPixels } from './transformCore';
+import { analyzeTransformImages, luma, type TransformImageAnalysis } from './transformIntelligence';
 import type { PreparedImageData } from './types';
 
 export interface TransformRenderPlan {
@@ -8,22 +7,8 @@ export interface TransformRenderPlan {
   cheatedTargetPixels: Uint8Array;
 }
 
-// CIE76-like weighted RGB scoring can exceed the Euclidean 255-channel range
-// once donor quality penalties are mixed in. This denominator preserves useful
-// tint contrast while keeping worst-case distances clamped.
-const MAX_WEIGHTED_RGB_DISTANCE = 82_000;
-const DISTANCE_TINT_WEIGHT = 0.48;
-const DONOR_DEFICIT_TINT_WEIGHT = 0.78;
-const WHITE_MISMATCH_TINT_WEIGHT = 0.72;
-const EXACT_MATCH_TINT_MULTIPLIER = 0.12;
-const CLOSE_MATCH_TINT_MULTIPLIER = 0.45;
-const FLAT_BRIGHT_TINT_MULTIPLIER = 0.42;
-
-import { clamp } from './math';
-
-function mixChannel(sourceValue: number, targetValue: number, tintStrength: number) {
-  return Math.round(sourceValue + (targetValue - sourceValue) * tintStrength);
-}
+const MAX_BLEND = 0.16;
+const MAX_CHANNEL_CHANGE = 32;
 
 export function buildTransformRenderPlan(
   source: PreparedImageData,
@@ -32,61 +17,40 @@ export function buildTransformRenderPlan(
   quantizationBits: number,
   analysis: TransformImageAnalysis = analyzeTransformImages(source, target, quantizationBits)
 ): TransformRenderPlan {
-  const sourcePacked = packRgbPixels(source.pixels);
-  const targetPacked = packRgbPixels(target.pixels);
   const finalPixels = new Uint8ClampedArray(target.pixels.length);
   const tintStrengthByTarget = new Float32Array(assignment.length);
   const cheatedTargetPixels = new Uint8Array(assignment.length);
 
-  for (let targetIndex = 0; targetIndex < assignment.length; targetIndex += 1) {
-    const sourceIndex = assignment[targetIndex];
-    const sourceOffset = sourceIndex * 4;
-    const targetOffset = targetIndex * 4;
-    const sourceUsefulness = analysis.sourceUsefulnessByIndex[sourceIndex];
-    const sourceNearWhite = analysis.sourceNearWhiteByIndex[sourceIndex];
-    const targetNeed = analysis.targetNeedByIndex[targetIndex];
-    const targetNearWhite = analysis.targetNearWhiteByIndex[targetIndex];
-    const colorDistance = weightedRgbDistance(sourcePacked[sourceIndex], targetPacked[targetIndex]);
-    const distanceNormalized = clamp(colorDistance / MAX_WEIGHTED_RGB_DISTANCE, 0, 1);
-    const donorDeficit = 1 - sourceUsefulness;
-    const whiteMismatch = sourceNearWhite * (1 - targetNearWhite);
-    let tintStrength = clamp(
-      distanceNormalized * DISTANCE_TINT_WEIGHT +
-        donorDeficit * targetNeed * DONOR_DEFICIT_TINT_WEIGHT +
-        whiteMismatch * WHITE_MISMATCH_TINT_WEIGHT,
-      0,
-      0.97
-    );
+  for (let i = 0; i < assignment.length; i++) {
+    const from = assignment[i] * 4;
+    const to = i * 4;
+    const r = source.pixels[from], g = source.pixels[from + 1], b = source.pixels[from + 2];
+    const tr = target.pixels[to], tg = target.pixels[to + 1], tb = target.pixels[to + 2];
 
-    if (distanceNormalized < 0.025 && donorDeficit < 0.22) {
-      tintStrength *= EXACT_MATCH_TINT_MULTIPLIER;
-    } else if (distanceNormalized < 0.08 && sourceNearWhite < 0.28) {
-      tintStrength *= CLOSE_MATCH_TINT_MULTIPLIER;
-    }
+    // Preserve target brightness, but only borrow as much color as the donor
+    // already has. Black, white and gray can change tone without gaining a hue.
+    const donorRange = Math.max(r, g, b) - Math.min(r, g, b);
+    const targetRange = Math.max(tr, tg, tb) - Math.min(tr, tg, tb);
+    const chroma = targetRange > donorRange ? donorRange / targetRange : 1;
+    const gray = luma(tr, tg, tb) * (1 - chroma);
+    const dr = gray + tr * chroma - r;
+    const dg = gray + tg * chroma - g;
+    const db = gray + tb * chroma - b;
+    const gap = Math.max(Math.abs(dr), Math.abs(dg), Math.abs(db));
 
-    if (targetNearWhite > 0.82 && targetNeed < 0.18) {
-      tintStrength *= FLAT_BRIGHT_TINT_MULTIPLIER;
-    }
-
-    tintStrengthByTarget[targetIndex] = tintStrength;
-    cheatedTargetPixels[targetIndex] = tintStrength > 0.08 ? 1 : 0;
-    finalPixels[targetOffset] = mixChannel(source.pixels[sourceOffset], target.pixels[targetOffset], tintStrength);
-    finalPixels[targetOffset + 1] = mixChannel(
-      source.pixels[sourceOffset + 1],
-      target.pixels[targetOffset + 1],
-      tintStrength
+    // Leave close matches alone. Reserve the strongest correction for edges,
+    // with an absolute limit even on opposite ends of the brightness scale.
+    const strength = gap <= 6 ? 0 : Math.min(
+      (0.12 + (MAX_BLEND - 0.12) * analysis.targetNeedByIndex[i]) * Math.min(1, (gap - 6) / 48),
+      MAX_CHANNEL_CHANGE / gap
     );
-    finalPixels[targetOffset + 2] = mixChannel(
-      source.pixels[sourceOffset + 2],
-      target.pixels[targetOffset + 2],
-      tintStrength
-    );
-    finalPixels[targetOffset + 3] = 255;
+    tintStrengthByTarget[i] = strength;
+    cheatedTargetPixels[i] = strength > 0.08 ? 1 : 0;
+    finalPixels[to] = Math.round(r + dr * strength);
+    finalPixels[to + 1] = Math.round(g + dg * strength);
+    finalPixels[to + 2] = Math.round(b + db * strength);
+    finalPixels[to + 3] = 255;
   }
 
-  return {
-    finalPixels,
-    tintStrengthByTarget,
-    cheatedTargetPixels
-  };
+  return { finalPixels, tintStrengthByTarget, cheatedTargetPixels };
 }

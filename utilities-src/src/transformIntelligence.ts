@@ -14,6 +14,11 @@ function quantizeColorKey(red: number, green: number, blue: number, shift: numbe
   return ((red >> shift) << 16) | ((green >> shift) << 8) | (blue >> shift);
 }
 
+// Integer approximation of BT.601 luma on 8-bit RGB.
+export function luma(red: number, green: number, blue: number) {
+  return (77 * red + 150 * green + 29 * blue + 128) >> 8;
+}
+
 function channelDistance(left: number, right: number) {
   return Math.abs(left - right) / 255;
 }
