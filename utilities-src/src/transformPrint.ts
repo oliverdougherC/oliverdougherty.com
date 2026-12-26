@@ -1,4 +1,4 @@
-import { coverCrop } from './imageGeometry';
+import { drawCover } from './imageGeometry';
 
 // Two small ordered-dither prints. Scatter the inner edges into the gap so
 // the idle view illustrates pixel movement without running the matcher.
@@ -19,11 +19,7 @@ export function drawTransformPrint(canvas: HTMLCanvasElement, source: HTMLImageE
   let seed = 17;
   const noise = () => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296);
   for (const image of [source, target]) {
-    const crop = coverCrop(image.naturalWidth, image.naturalHeight, width, height);
-    context.fillStyle = '#fff';
-    context.fillRect(0, 0, width, height);
-    context.drawImage(image, crop.x, crop.y, crop.width, crop.height, 0, 0, width, height);
-    const data = context.getImageData(0, 0, width, height).data;
+    const data = drawCover(context, image, width, height);
     const left = image === source;
     output.fillStyle = left ? '#111111' : '#7050c0';
     for (let y = 0; y < height; y++) {

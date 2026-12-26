@@ -191,6 +191,39 @@ async function checkUploads(page) {
   assert.equal(await page.textContent('#transformDuration'), 'Cached');
 }
 
+async function checkVectorUploads(page) {
+  // Neither black shape is visible if the decoder composites transparency onto black.
+  const logo = await sharp({ create: { width: 64, height: 64, channels: 4, background: 'transparent' } })
+    .composite([{ input: { create: { width: 24, height: 24, channels: 4, background: 'black' } }, gravity: 'centre' }])
+    .png().toBuffer();
+  for (const dimensions of ['width="96" height="64"', '']) {
+    const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" ${dimensions} viewBox="0 0 96 64">
+      <rect x="36" width="24" height="64" fill="black"/></svg>`);
+    await page.setInputFiles('#transformSourceInput', { name: 'stripe.svg', mimeType: 'image/svg+xml', buffer: svg });
+    await page.setInputFiles('#transformTargetInput', { name: 'logo.png', mimeType: 'image/png', buffer: logo });
+    for (const button of ['transformGenerateBtn', 'transformSwapBtn']) {
+      await generate(page, button);
+      const label = `${dimensions || 'viewBox only'} / ${button}`;
+      const samples = await page.evaluate(() => ['Source', 'Target', 'Result'].map(kind => {
+        const canvas = document.getElementById(`transform${kind}Canvas`);
+        const context = canvas.getContext('2d');
+        const pixel = (x, y) => [...context.getImageData(x * canvas.width, y * canvas.height, 1, 1).data];
+        return { corner: pixel(0.05, 0.05), center: pixel(0.5, 0.5), stripe: pixel(0.5, 0.1)[0] };
+      }));
+      const [source, target, result] = samples;
+      for (const input of [source, target]) {
+        assert.deepEqual(input.corner, [255, 255, 255, 255], `${label}: transparent background should be white`);
+        assert.deepEqual(input.center, [0, 0, 0, 255], `${label}: black artwork should survive decoding`);
+      }
+      assert.deepEqual([source.stripe, target.stripe], button === 'transformGenerateBtn' ? [0, 255] : [255, 0], label);
+      assert(await page.locator('#transformResultCanvas').isVisible() && await page.locator('#transformResultPlaceholder').isHidden(),
+        `${label}: the result should replace the placeholder`);
+      assert(result.corner[0] > result.center[0] && Math.abs(result.stripe - target.stripe) < 128,
+        `${label}: expected the target shape against a light background`);
+    }
+  }
+}
+
 async function checkPhotoPairs(browser, baseURL) {
   const output = path.join(ROOT, 'output/playwright/transform-photos', browser.browserType().name());
   for (const pair of PHOTOS) {
@@ -201,6 +234,7 @@ async function checkPhotoPairs(browser, baseURL) {
       if (pair === PHOTOS[0]) {
         await checkCompactPresets(page);
         await checkUploads(page);
+        await checkVectorUploads(page);
       }
     } finally {
       await page.close();

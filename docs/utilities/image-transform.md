@@ -25,7 +25,7 @@ The transform computation happens in four stages:
 
 The target sets the aspect ratio. The longest edge is capped at 448 pixels, with no upscaling of smaller targets. The source fills that frame with a centered crop. The previews show the same framing before Generate. Swap uses the original inputs and recalculates the crop in the opposite direction.
 
-`imageGeometry.ts` shares one source rectangle calculation between the worker's OffscreenCanvas and the main-thread Canvas 2D fallback. Both read RGBA bytes from the bounded output canvas. A mismatched source loses edges outside the target frame. Uploads stay local and the file limit is 20 MiB apiece.
+Raster uploads normally transfer directly to the worker. For SVGs and files that the bitmap decoder rejects, the browser renders the image preview into a bounded canvas and sends the pixels to the same worker. SVGs with only a viewBox get a viewport from the draw destination. The preview, print and transform all composite transparent areas onto white. Uploads stay local and the file limit is 20 MiB apiece.
 
 ### 2. Analysis
 

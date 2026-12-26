@@ -20,7 +20,7 @@ window.addEventListener('utility-load-error', showUtilityLoadRecovery);
 
 import { getPreset } from './presets';
 import { drawTransformPrint } from './transformPrint';
-import { drawCover } from './imageGeometry';
+import { drawCover, imageSize, type TransformImage } from './imageGeometry';
 import { PRECOMPUTED_BUILT_IN_TRANSFORM_ASSETS } from './builtInTransformAssets';
 import type { TransformRenderPlan } from './transformRenderPlan';
 import {
@@ -94,6 +94,10 @@ async function withAbortDeadline<T>(
     window.clearTimeout(timeout);
     parentSignal.removeEventListener('abort', onAbort);
   }
+}
+
+function closeBitmap(image: TransformImage | null) {
+  if (image && 'close' in image) image.close();
 }
 
 class UtilitiesApp {
@@ -779,7 +783,7 @@ class UtilitiesApp {
       targetBitmap = targetResult.value;
 
       const preset = getPreset(presetId);
-      const prepared = this.prepareBitmapsOnMainThread(sourceBitmap, targetBitmap, preset.maxDimension);
+      const prepared = this.prepareImagesOnMainThread(sourceBitmap, targetBitmap, preset.maxDimension);
       sourceBitmap.close();
       targetBitmap.close();
       sourceBitmap = null;
@@ -902,22 +906,22 @@ class UtilitiesApp {
       `Up to ${preset.maxDimension}px`
     );
 
-    let sourceBitmap: ImageBitmap | null = null;
-    let targetBitmap: ImageBitmap | null = null;
+    let sourceImage: TransformImage | null = null;
+    let targetImage: TransformImage | null = null;
     try {
       const bitmapResults = await Promise.allSettled([
-        this.selectionToBitmap(this.sourceSelection, preparationSignal),
-        this.selectionToBitmap(this.targetSelection, preparationSignal)
+        this.loadImage('source', this.sourceSelection, preparationSignal),
+        this.loadImage('target', this.targetSelection, preparationSignal)
       ]);
       const sourceResult = bitmapResults[0];
       const targetResult = bitmapResults[1];
 
       if (sourceResult.status !== 'fulfilled' || targetResult.status !== 'fulfilled') {
         if (sourceResult.status === 'fulfilled') {
-          sourceResult.value.close();
+          closeBitmap(sourceResult.value);
         }
         if (targetResult.status === 'fulfilled') {
-          targetResult.value.close();
+          closeBitmap(targetResult.value);
         }
         const rejection =
           sourceResult.status === 'rejected'
@@ -928,12 +932,12 @@ class UtilitiesApp {
         throw rejection;
       }
 
-      sourceBitmap = sourceResult.value;
-      targetBitmap = targetResult.value;
+      sourceImage = sourceResult.value;
+      targetImage = targetResult.value;
 
       if (!this.isCurrentRequest(requestId)) {
-        sourceBitmap.close();
-        targetBitmap.close();
+        closeBitmap(sourceImage);
+        closeBitmap(targetImage);
         return;
       }
 
@@ -944,26 +948,24 @@ class UtilitiesApp {
       } catch (_error) {
         throw new Error('Image transform worker could not start. Press Generate to retry.');
       }
-      const supportsBitmapPath = typeof OffscreenCanvas === 'function';
-
-      if (supportsBitmapPath) {
+      if (typeof OffscreenCanvas === 'function' && 'close' in sourceImage && 'close' in targetImage) {
         const request: WorkerRequest = {
           type: 'transform',
           requestId,
           presetId: preset.id,
-          sourceBitmap,
-          targetBitmap
+          sourceBitmap: sourceImage,
+          targetBitmap: targetImage
         };
 
         this.activeWorkerRequestId = requestId;
-        worker.postMessage(request, [sourceBitmap, targetBitmap]);
+        worker.postMessage(request, [sourceImage, targetImage]);
         this.armWorkerStartTimeout(worker, requestId);
         return;
       }
 
-      const prepared = this.prepareBitmapsOnMainThread(sourceBitmap, targetBitmap, preset.maxDimension);
-      sourceBitmap.close();
-      targetBitmap.close();
+      const prepared = this.prepareImagesOnMainThread(sourceImage, targetImage, preset.maxDimension);
+      closeBitmap(sourceImage);
+      closeBitmap(targetImage);
 
       const request: WorkerRequest = {
         type: 'transform-prepared',
@@ -978,8 +980,8 @@ class UtilitiesApp {
       this.armWorkerStartTimeout(worker, requestId);
     } catch (error) {
       this.clearPreparationController(preparationController);
-      sourceBitmap?.close();
-      targetBitmap?.close();
+      closeBitmap(sourceImage);
+      closeBitmap(targetImage);
       if (this.activeWorkerRequestId === requestId) this.abandonActiveComputation();
       if (!this.isCurrentRequest(requestId)) {
         return;
@@ -987,7 +989,7 @@ class UtilitiesApp {
       const message = error instanceof Error ? error.message : 'Unable to load the selected images.';
       const workerError = message.toLowerCase().includes('worker');
       this.setState('error', message);
-      this.setProgress(0, workerError ? message : 'Image preparation failed.',
+      this.setProgress(0, message,
         workerError ? 'Press Generate to retry.' : 'Try different files or a demo pair.');
     }
   }
@@ -1425,19 +1427,35 @@ class UtilitiesApp {
         return bitmap;
       });
     }
-    return this.selectionToBitmap(selection, signal);
+    return this.fetchDemoBitmap(selection, signal);
   }
 
-  private async selectionToBitmap(selection: ImageSelection, signal: AbortSignal): Promise<ImageBitmap> {
+  private async loadImage(kind: SelectionKind, selection: ImageSelection, signal: AbortSignal): Promise<TransformImage> {
     const file = selection.file;
-    if (selection.kind === 'file' && file) {
-      return withAbortDeadline(signal, IMAGE_LOAD_TIMEOUT_MS, 'Image decoding timed out.', async (decodeSignal) => {
-        const bitmap = createImageBitmap(file);
-        void bitmap.then((value) => { if (decodeSignal.aborted) value.close(); }, () => {});
-        return bitmap;
-      });
-    }
+    if (!file) return this.fetchDemoBitmap(selection, signal);
+    return withAbortDeadline(signal, IMAGE_LOAD_TIMEOUT_MS, `The ${kind} image took too long to decode.`, async decodeSignal => {
+      // Raster files normally transfer directly to the worker. Some formats,
+      // including SVG, can render in an <img> but cannot decode from a Blob.
+      if (file.type !== 'image/svg+xml' && typeof createImageBitmap === 'function') {
+        const bitmap = await createImageBitmap(file).catch(() => null);
+        if (bitmap) {
+          if (decodeSignal.aborted) bitmap.close();
+          return bitmap;
+        }
+      }
+      decodeSignal.throwIfAborted();
+      const preview = this.requireElement<HTMLImageElement>(kind === 'source' ? 'transformSourcePreview' : 'transformTargetPreview');
+      try {
+        await preview.decode();
+      } catch {
+        throw new Error(`Unable to decode the ${kind} image. Check its format or try another file.`);
+      }
+      decodeSignal.throwIfAborted();
+      return preview;
+    });
+  }
 
+  private async fetchDemoBitmap(selection: ImageSelection, signal: AbortSignal): Promise<ImageBitmap> {
     const url = selection.url;
     if (selection.kind === 'demo' && url) {
       return withAbortDeadline(signal, IMAGE_LOAD_TIMEOUT_MS, `Demo image ${selection.label} timed out.`,
@@ -1455,41 +1473,29 @@ class UtilitiesApp {
     throw new Error('The selected image could not be decoded.');
   }
 
-  private prepareBitmapsOnMainThread(sourceBitmap: ImageBitmap, targetBitmap: ImageBitmap, maxDimension: number) {
-    const outputSize = resolveOutputDimensions(targetBitmap.width, targetBitmap.height, maxDimension);
-    const source = this.rasterizeBitmap(sourceBitmap, outputSize.width, outputSize.height);
-    const target = this.rasterizeBitmap(targetBitmap, outputSize.width, outputSize.height);
-
+  private prepareImagesOnMainThread(source: TransformImage, target: TransformImage, maxDimension: number) {
+    const size = imageSize(target);
+    const { width, height } = resolveOutputDimensions(size.width, size.height, maxDimension);
     return {
-      source: {
-        width: source.width,
-        height: source.height,
-        pixels: source.pixels.buffer,
-        originalWidth: sourceBitmap.width,
-        originalHeight: sourceBitmap.height,
-        scaled: sourceBitmap.width !== outputSize.width || sourceBitmap.height !== outputSize.height
-      },
-      target: {
-        width: target.width,
-        height: target.height,
-        pixels: target.pixels.buffer,
-        originalWidth: targetBitmap.width,
-        originalHeight: targetBitmap.height,
-        scaled: targetBitmap.width !== outputSize.width || targetBitmap.height !== outputSize.height
-      }
+      source: this.rasterizeImage(source, width, height),
+      target: this.rasterizeImage(target, width, height)
     };
   }
 
-  private rasterizeBitmap(bitmap: ImageBitmap, width: number, height: number) {
+  private rasterizeImage(image: TransformImage, width: number, height: number): PreparedImageTransfer {
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext('2d', { alpha: false });
-    if (!context) {
-      throw new Error('Unable to create a canvas for image preparation.');
-    }
-
-    return { width, height, pixels: drawCover(context, bitmap, width, height) };
+    if (!context) throw new Error('Unable to create a canvas for image preparation.');
+    const original = imageSize(image);
+    return {
+      width, height,
+      originalWidth: original.width,
+      originalHeight: original.height,
+      scaled: original.width !== width || original.height !== height,
+      pixels: drawCover(context, image, width, height).buffer
+    };
   }
 }
 

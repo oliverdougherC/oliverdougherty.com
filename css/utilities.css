@@ -337,7 +337,7 @@ html[data-active-utility] .page-utilities { height: 100dvh; min-height: 0; displ
   position: relative;
   background: var(--workbench-paper);
 }
-.dropzone-preview img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.dropzone-preview img { background: white; position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .dropzone-preview:has(img[hidden]) { outline: 1px dashed var(--workbench-muted); outline-offset: -1px; }
 .dropzone-preview:has(img[hidden])::after { content: '+'; position: absolute; inset: 0; display: grid; place-items: center; font: 24px var(--font-display); }
 .utility-dropzone--minimal:hover .dropzone-preview { outline: 2px solid var(--workbench-accent); outline-offset: 2px; }
