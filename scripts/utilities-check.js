@@ -1189,13 +1189,14 @@ async function readImagePreviews(page) {
     const image = document.getElementById(id);
     return image instanceof HTMLImageElement && !image.hidden && image.complete && image.naturalWidth > 0;
   }));
-  return page.evaluate(() => ['transformSourcePreview', 'transformTargetPreview'].map(id => {
+  return page.evaluate(() => Promise.all(['transformSourcePreview', 'transformTargetPreview'].map(async id => {
     const image = document.getElementById(id);
+    await image.decode();
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 16;
-    canvas.getContext('2d').drawImage(image, 0, 0, 16, 16);
-    return { source: image.src, pixels: canvas.toDataURL() };
-  }));
+    canvas.getContext('2d', { willReadFrequently: true }).drawImage(image, 0, 0, 16, 16);
+    return { source: image.currentSrc, pixels: canvas.toDataURL() };
+  })));
 }
 
 async function readCanvasPixels(page, id, maxDimension = null) {
@@ -1875,7 +1876,12 @@ async function main() {
     const beforeSwapPreviews = await readImagePreviews(page);
     await page.click('#transformSwapBtn');
     const swappedPreviews = await readImagePreviews(page);
-    assert(swappedPreviews[0].pixels === beforeSwapPreviews[1].pixels && swappedPreviews[1].pixels === beforeSwapPreviews[0].pixels, 'Swap should exchange both visible image thumbnails.');
+    // The decoded URLs must switch exactly. Resampling a photo to 16px can
+    // give slightly different bytes across decodes, so check for visible change.
+    for (const [index, preview] of swappedPreviews.entries()) {
+      assert(preview.source === beforeSwapPreviews[1 - index].source, `Swap loaded the wrong photo in slot ${index}.`);
+      assert(preview.pixels !== beforeSwapPreviews[index].pixels, `Swap left the old thumbnail in slot ${index}.`);
+    }
     await waitForStatusMatch(page, 'Preparing|Analyzing|Assigning|Animating', 7000);
     await waitForStatusMatch(page, 'Transform ready|Animation complete|Reduced motion', 30000);
 
