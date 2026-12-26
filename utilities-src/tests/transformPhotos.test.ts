@@ -11,19 +11,20 @@ import { coverCrop } from '@utilities/imageGeometry';
 
 const photoKeys = ['photo-340-5822', 'photo-610-keef', 'photo-474-lucki'];
 
-it('keeps the three photo buttons, their names, and the shipped forward-only caches in sync', async () => {
+it('keeps the three numbered buttons and the shipped forward-only caches in sync', async () => {
   const document = new JSDOM(readFileSync('pages/utilities/index.html', 'utf8')).window.document;
   const controls = [...document.querySelectorAll<HTMLButtonElement>('[data-demo-key]')];
   expect(controls.map(el => el.dataset.demoKey)).toEqual(photoKeys);
   expect(controls.map(el => el.dataset.demoKey)).toEqual(Object.keys(DEMOS));
   expect(controls.filter(el => el.getAttribute('aria-pressed') === 'true').map(el => el.dataset.demoKey)).toEqual([photoKeys[0]]);
+  expect(controls.map(el => el.textContent?.trim())).toEqual(['1', '2', '3']);
+  expect(controls.map(el => el.getAttribute('aria-label'))).toEqual(['Preset 1', 'Preset 2', 'Preset 3']);
   expect(document.getElementById('transformPreset')).toBeNull();
+  expect(document.getElementById('transformPairMenu')).toBeNull();
   expect(Object.keys(PRECOMPUTED_BUILT_IN_TRANSFORM_ASSETS)).toHaveLength(controls.length);
   for (const control of controls) {
     const id = control.dataset.demoKey!;
     const { source, target } = DEMOS[id];
-    expect(control.textContent).toContain(source.label);
-    expect(control.textContent).toContain(target.label);
     const [a, b] = await Promise.all([source, target].map(img => sharp(path.resolve('pages/utilities', img.url!)).metadata()));
     expect(a.width * b.height).toBe(b.width * a.height);
     expect(a.exif).toBeUndefined();

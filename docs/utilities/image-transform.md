@@ -86,7 +86,7 @@ distance = ((512 + redMean) * deltaR^2) / 256 + 4 * deltaG^2 + ((767 - redMean) 
 
 ## Control panel and playback
 
-The three pair buttons show both names. Squirrel → Lightning is selected by default. Short windows place the two previews side by side. Below 500px in height or at widths up to 555px, the same choices appear in a native menu. The narrow full-site view places inputs above the output. Selecting a pair changes only the previews until Generate is pressed.
+Presets 1, 2 and 3 use the same buttons at every size. Preset 1 is selected on entry. The source and target previews follow the working crop. Short windows place them side by side, and narrow full-site views move them above the output. Before Generate, a black and violet halftone print illustrates the selected photos. It samples the loaded previews locally without running the matcher or downloading a cache.
 
 After generation, playback starts automatically and advances `#transformTimeline`.
 The native range uses 0–1000 to select animation phase, with a percentage readout.

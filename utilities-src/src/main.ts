@@ -19,6 +19,7 @@ window.addEventListener('vite:preloadError', showUtilityLoadRecovery);
 window.addEventListener('utility-load-error', showUtilityLoadRecovery);
 
 import { getPreset } from './presets';
+import { drawTransformPrint } from './transformPrint';
 import { drawCover } from './imageGeometry';
 import { PRECOMPUTED_BUILT_IN_TRANSFORM_ASSETS } from './builtInTransformAssets';
 import type { TransformRenderPlan } from './transformRenderPlan';
@@ -139,7 +140,8 @@ class UtilitiesApp {
   private readonly speedValue: HTMLOutputElement;
   private readonly backgroundButton: HTMLButtonElement;
   private readonly resultPanel: HTMLElement;
-  private readonly pairMenu: HTMLSelectElement;
+  private readonly print: HTMLCanvasElement;
+  private readonly prompt: HTMLElement;
   private readonly demoButtons: HTMLButtonElement[];
   private readonly builtInTransformCache = new Map<string, CachedBuiltInTransform>();
 
@@ -200,7 +202,8 @@ class UtilitiesApp {
     this.targetCanvas = this.requireElement('transformTargetCanvas');
     this.resultCanvas = this.requireElement('transformResultCanvas');
     this.overlayCanvas = this.requireElement('transformOverlayCanvas');
-    this.pairMenu = this.requireElement('transformPairMenu');
+    this.print = this.requireElement('transformPrint');
+    this.prompt = this.requireElement('transformPrompt');
     this.demoButtons = Array.from(this.root.querySelectorAll<HTMLButtonElement>('[data-demo-key]'));
 
     this.sourceContext = this.getContext(this.sourceCanvas);
@@ -242,10 +245,6 @@ class UtilitiesApp {
     this.speedDownButton.addEventListener('click', () => this.stepTransformSpeed(-1));
     this.speedUpButton.addEventListener('click', () => this.stepTransformSpeed(1));
     this.backgroundButton.addEventListener('click', () => this.toggleCanvasBackground());
-    for (const [key, pair] of Object.entries(DEMOS)) {
-      this.pairMenu.add(new Option(`${pair.source.label} → ${pair.target.label}`, key));
-    }
-    this.pairMenu.addEventListener('change', () => this.applyDemo(this.pairMenu.value));
     this.demoButtons.forEach((button) => {
       button.addEventListener('click', () => {
         const demoKey = button.dataset.demoKey;
@@ -409,7 +408,6 @@ class UtilitiesApp {
   }
 
   private clearActiveDemo() {
-    this.pairMenu.value = '';
     this.demoButtons.forEach((button) => {
       button.classList.remove('active');
       button.setAttribute('aria-pressed', 'false');
@@ -418,7 +416,6 @@ class UtilitiesApp {
 
   private syncActiveDemo() {
     const activeDemoKey = this.resolveActiveDemoKey();
-    this.pairMenu.value = activeDemoKey ?? '';
     this.demoButtons.forEach((button) => {
       const active = Boolean(activeDemoKey) && button.dataset.demoKey === activeDemoKey;
       button.classList.toggle('active', active);
@@ -448,6 +445,7 @@ class UtilitiesApp {
   private syncSelectionLabels() {
     this.sourceSelectionLabel.textContent = this.sourceSelection ? this.sourceSelection.label : 'No source selected';
     this.targetSelectionLabel.textContent = this.targetSelection ? this.targetSelection.label : 'No target selected';
+    this.print.hidden = true;
     this.syncPreview('source', this.sourceSelection);
     this.syncPreview('target', this.targetSelection);
     this.syncButtons();
@@ -463,17 +461,21 @@ class UtilitiesApp {
       ? (this.previewUrls[kind] = URL.createObjectURL(selection.file))
       : selection?.url;
     preview.hidden = !source;
-    if (kind === 'target') {
-      this.root.style.removeProperty('--transform-ratio');
-      preview.onload = () => {
-        if (!preview.naturalWidth || !preview.naturalHeight) return;
+    if (kind === 'target') this.root.style.removeProperty('--transform-ratio');
+    preview.onload = () => {
+      if (kind === 'target' && preview.naturalWidth && preview.naturalHeight) {
         const size = resolveOutputDimensions(preview.naturalWidth, preview.naturalHeight, IMAGE_PROFILE.maxDimension);
         this.root.style.setProperty('--transform-ratio', String(size.width / size.height));
-      };
-    }
+      }
+      const sourceImage = this.requireElement<HTMLImageElement>('transformSourcePreview');
+      const targetImage = this.requireElement<HTMLImageElement>('transformTargetPreview');
+      if (this.print.hidden && [sourceImage, targetImage].every(image => !image.hidden && image.complete && image.naturalWidth)) {
+        drawTransformPrint(this.print, sourceImage, targetImage);
+      }
+    };
+    preview.onerror = () => { preview.hidden = true; };
     if (source) preview.src = source;
     else preview.removeAttribute('src');
-    preview.onerror = () => { preview.hidden = true; };
   }
 
   private syncButtons() {
@@ -503,6 +505,12 @@ class UtilitiesApp {
     }
 
     this.generateButton.disabled = !hasBothSelections || isProcessing;
+    if (!hasResult) {
+      this.prompt.textContent = isProcessing ? 'Matching pixels…'
+        : this.state === 'error' ? 'Check your images and try again.'
+        : hasBothSelections ? 'Press Generate to animate this pair.'
+        : 'Choose a preset or upload two images.';
+    }
     this.swapButton.disabled = !hasBothSelections || isProcessing;
     this.resetButton.disabled = false;
     this.resetButton.textContent = isProcessing ? 'Cancel' : 'Reset';
@@ -515,6 +523,7 @@ class UtilitiesApp {
     const value = Math.round(clamp(phase, 0, 1) * 1000);
     const percent = `${Math.round(value / 10)}%`;
     this.timeline.value = String(value);
+    this.timeline.style.setProperty('--played', percent);
     this.timeline.setAttribute('aria-valuetext', percent);
     this.timelinePosition.value = percent;
   }
@@ -651,7 +660,7 @@ class UtilitiesApp {
     this.pixelCount.textContent = '—';
     this.duration.textContent = '—';
     const preset = IMAGE_PROFILE;
-    this.setState('idle', statusText);
+    this.setState(this.sourceSelection && this.targetSelection ? 'ready' : 'idle', statusText);
     this.setProgress(
       0,
       this.sourceSelection && this.targetSelection
@@ -1086,7 +1095,7 @@ class UtilitiesApp {
     this.setSupportPanelsVisible(true);
     this.updateCanvasPlaceholder(this.sourcePlaceholder, false);
     this.updateCanvasPlaceholder(this.targetPlaceholder, false);
-    this.configureCanvasAspect(transform.metadata.outputWidth, transform.metadata.outputHeight);
+    this.root.style.setProperty('--transform-ratio', String(transform.metadata.outputWidth / transform.metadata.outputHeight));
 
     this.sourceMeta.textContent = this.describeImageMeta(
       transform.metadata.sourceOriginalWidth,
@@ -1155,13 +1164,6 @@ class UtilitiesApp {
       height: transfer.height,
       pixels: new Uint8ClampedArray(arrayBufferLikeToArrayBuffer(transfer.pixels))
     };
-  }
-
-  private configureCanvasAspect(width: number, height: number) {
-    const ratio = `${width} / ${height}`;
-    this.sourceCanvas.parentElement?.style.setProperty('--canvas-aspect', ratio);
-    this.targetCanvas.parentElement?.style.setProperty('--canvas-aspect', ratio);
-    this.resultCanvas.parentElement?.style.setProperty('--canvas-aspect', ratio);
   }
 
   private describeImageMeta(originalWidth: number, originalHeight: number, width: number, height: number, scaled: boolean) {

@@ -914,6 +914,7 @@ async function assertImageSidebarSizes(page) {
   const originalViewport = page.viewportSize();
   const measurements = [];
   try {
+    await readImagePreviews(page);
     for (const height of [1100, 900, 686, 600, 500]) {
       await page.setViewportSize({ width: 1440, height });
       await page.evaluate(async () => {
@@ -931,12 +932,14 @@ async function assertImageSidebarSizes(page) {
         return {
           height: innerHeight,
           rail: rect(rail),
+          presets: rect(rail.querySelector('.transform-pairs')),
           controls: rect(controls),
           bottomPadding: Number.parseFloat(getComputedStyle(rail).paddingBottom),
           previews: ['source', 'target'].map(kind => {
             const frame = document.getElementById(`${kind}DropzonePreview`);
             const image = frame.querySelector('img');
-            return { kind, frame: rect(frame), image: rect(image), choose: rect(frame.querySelector('.dropzone-label')) };
+            const choose = document.querySelector(`#${kind}Dropzone .dropzone-label`);
+            return { kind, frame: rect(frame), image: rect(image), choose: rect(choose) };
           })
         };
       }));
@@ -954,12 +957,11 @@ async function assertImageSidebarSizes(page) {
         assert(preview.frame.width > 0 && preview.frame.height > 48, `[sidebar:${measurement.height}] ${preview.kind} frame must retain more than 48px of height: ${JSON.stringify(preview.frame)}`);
         const { image, frame, choose } = preview;
         const ratio = 403 / 448;
-        const height = Math.min(frame.width / ratio, choose.top - frame.top);
-        assert(Math.abs(image.width - height * ratio) <= 3 && Math.abs(image.height - height) <= 3,
-          `[sidebar:${measurement.height}] ${preview.kind} should fit the portrait default target above Choose: ${JSON.stringify(preview)}`);
-        assert(Math.abs(image.left + image.right - frame.left - frame.right) <= 2 &&
-          Math.abs(image.top + image.bottom - frame.top - choose.top) <= 2 && image.bottom <= choose.top + 1,
-          `[sidebar:${measurement.height}] ${preview.kind} image should stay centered above Choose.`);
+        assert(choose.width > 0 && choose.height > 0 && measurement.presets.bottom <= choose.top + 1 && choose.bottom <= frame.top + 1,
+          `[sidebar:${measurement.height}] ${preview.kind} upload action should sit between the presets and its photo.`);
+        assert(Math.abs(image.width - ratio * image.height) <= 2 &&
+          ['left', 'right', 'top', 'bottom'].every(edge => Math.abs(image[edge] - frame[edge]) <= 1),
+          `[sidebar:${measurement.height}] ${preview.kind} frame should hug the portrait preview: ${JSON.stringify(preview)}`);
       }
     }
     const shortest = measurements[measurements.length - 1];

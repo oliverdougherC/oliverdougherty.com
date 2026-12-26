@@ -26,7 +26,7 @@
   <noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;800&amp;display=swap" rel="stylesheet"></noscript>
   <link rel="stylesheet" href="../../css/design-system.css?v=20260315">
   <link rel="stylesheet" href="../../css/schematic.css">
-  <link rel="stylesheet" href="../../css/utilities.css?v=workbench-9">
+  <link rel="stylesheet" href="../../css/utilities.css?v=workbench-10">
   <link rel="stylesheet" href="../../css/cursor.css?v=20260315">
 </head>
 <body class="page-utilities schematic-mode">
@@ -79,30 +79,31 @@
               <div class="utility-rail utility-rail--minimal">
                 <div class="utility-toolbar">
 
+                  <div class="transform-pairs" role="group" aria-label="Presets">
+                    <span class="control-label">Presets</span>
+                    <button type="button" class="demo-chip active" data-demo-key="photo-340-5822" aria-pressed="true" aria-label="Preset 1">1</button>
+                    <button type="button" class="demo-chip" data-demo-key="photo-610-keef" aria-pressed="false" aria-label="Preset 2">2</button>
+                    <button type="button" class="demo-chip" data-demo-key="photo-474-lucki" aria-pressed="false" aria-label="Preset 3">3</button>
+                  </div>
                   <div class="utility-input-grid--minimal" aria-label="Image inputs">
                     <label class="utility-dropzone--minimal" id="sourceDropzone">
-                      <span class="control-label">Source</span>
-                      <input type="file" id="transformSourceInput" accept="image/*" aria-label="Upload source image">
-                      <div class="dropzone-preview" id="sourceDropzonePreview"><img id="transformSourcePreview" hidden alt="" decoding="async"><span class="dropzone-label">Choose</span></div>
-                      <span class="utility-dropzone-meta" id="transformSourceSelection"></span>
+                      <span class="control-label">Source <span class="dropzone-label">Upload <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 11V2m-5 5 5-5 5 5M2 10v4h12v-4"/></svg></span></span>
+                      <input type="file" id="transformSourceInput" accept="image/*" aria-label="Upload source image" aria-describedby="transformSourceSelection">
+                      <span class="dropzone-preview" id="sourceDropzonePreview"><img id="transformSourcePreview" hidden alt="" decoding="async"></span>
+                      <span class="sr-only" id="transformSourceSelection"></span>
                     </label>
-                    <button type="button" class="btn-swap-minimal" id="transformSwapBtn" aria-label="Swap images"><svg class="swap-icon" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M3 5.5 H12 M9.5 2.5 L12.5 5.5 L9.5 8.5 M13 10.5 H4 M6.5 7.5 L3.5 10.5 L6.5 13.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                    <button type="button" class="btn-swap-minimal" id="transformSwapBtn" aria-label="Swap images" title="Swap images and generate">
+                      <svg class="swap-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 6h15m-4-4 4 4-4 4M18 14H3m4 4-4-4 4-4"/></svg>
+                    </button>
                     <label class="utility-dropzone--minimal" id="targetDropzone">
-                      <span class="control-label">Target</span>
-                      <input type="file" id="transformTargetInput" accept="image/*" aria-label="Upload target image">
-                      <div class="dropzone-preview" id="targetDropzonePreview"><img id="transformTargetPreview" hidden alt="" decoding="async"><span class="dropzone-label">Choose</span></div>
-                      <span class="utility-dropzone-meta" id="transformTargetSelection"></span>
+                      <span class="control-label">Target <span class="dropzone-label">Upload <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 11V2m-5 5 5-5 5 5M2 10v4h12v-4"/></svg></span></span>
+                      <input type="file" id="transformTargetInput" accept="image/*" aria-label="Upload target image" aria-describedby="transformTargetSelection">
+                      <span class="dropzone-preview" id="targetDropzonePreview"><img id="transformTargetPreview" hidden alt="" decoding="async"></span>
+                      <span class="sr-only" id="transformTargetSelection"></span>
                     </label>
                   </div>
                   <div class="utility-controls-minimal">
-                    <button type="button" class="btn-primary-minimal" id="transformGenerateBtn">Generate</button>
-                    <select id="transformPairMenu" class="control-select-minimal" aria-label="Preset image pair"><option value="" disabled>Choose a preset</option></select>
-                    <div class="demo-strip-minimal transform-pairs" role="group" aria-label="Demo image pairs">
-                      <span class="control-label">Presets</span>
-                      <button type="button" class="demo-chip active" data-demo-key="photo-340-5822" aria-pressed="true" aria-label="Squirrel to Lightning"><span>Squirrel</span> → <span>Lightning</span></button>
-                      <button type="button" class="demo-chip" data-demo-key="photo-610-keef" aria-pressed="false" aria-label="Falls to Keef"><span>Falls</span> → <span>Keef</span></button>
-                      <button type="button" class="demo-chip" data-demo-key="photo-474-lucki" aria-pressed="false" aria-label="Lighthouse to Lucki"><span>Lighthouse</span> → <span>Lucki</span></button>
-                    </div>
+                    <button type="button" class="btn-primary-minimal" id="transformGenerateBtn">Generate<svg width="24" height="20" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 10h21m-8-8 8 8-8 8"/></svg></button>
                   </div>
                 </div>
               </div>
@@ -112,7 +113,10 @@
                   <div class="canvas-stage-minimal canvas-stage--result">
                     <canvas id="transformResultCanvas" width="384" height="384" role="img" aria-label="Image transformation output"></canvas>
                     <canvas id="transformOverlayCanvas" width="384" height="384" aria-hidden="true"></canvas>
-                    <div class="canvas-placeholder-minimal" id="transformResultPlaceholder"><span aria-hidden="true">—</span><span class="sr-only">No output yet</span></div>
+                    <div class="canvas-placeholder-minimal" id="transformResultPlaceholder">
+                      <canvas id="transformPrint" width="320" height="125" aria-hidden="true" hidden></canvas>
+                      <p id="transformPrompt">Choose a preset or upload two images.</p>
+                    </div>
                     <p class="canvas-result-meta-minimal" id="transformResultMeta" hidden=""></p>
                   </div>
                   <div class="image-timeline">

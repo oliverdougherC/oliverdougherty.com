@@ -44,28 +44,28 @@ async function assertFit(page, width, height) {
     const errors = [];
     const root = document.documentElement;
     if (root.scrollWidth > innerWidth + 1 || root.scrollHeight > innerHeight + 1) errors.push('page scroll');
-    const compact = innerHeight < 500 || innerWidth <= 555;
-    const selector = compact ? '#transformPairMenu' : '[data-demo-key]';
-    if (document.querySelector(compact ? '.transform-pairs' : '#transformPairMenu').getClientRects().length) {
-      errors.push('duplicate pair selectors');
-    }
-    for (const element of document.querySelectorAll(`${selector}, #transformGenerateBtn, #transformTimeline, #transformResultCanvas, #transformBackgroundBtn, #transformDuration`)) {
+    for (const element of document.querySelectorAll('[data-demo-key], #transformGenerateBtn, #transformTimeline, #transformResultCanvas, #transformBackgroundBtn, #transformDuration')) {
       const { left, right, top, bottom, width, height } = element.getBoundingClientRect();
       if (!width || !height || left < -1 || top < -1 || right > innerWidth + 1 || bottom > innerHeight + 1 ||
           (element.matches('[data-demo-key]') && element.scrollWidth > element.clientWidth + 1)) {
         errors.push(element.dataset.demoKey || element.id);
       }
     }
-    const target = document.getElementById('transformTargetPreview');
-    const ratio = target.naturalWidth / target.naturalHeight;
-    for (const image of [document.getElementById('transformSourcePreview'), target]) {
+    const canvas = document.getElementById('transformResultCanvas');
+    const ratio = canvas.width / canvas.height;
+    const aligned = (a, b) => ['left', 'right', 'top', 'bottom'].every(edge => Math.abs(a[edge] - b[edge]) <= 1);
+    const output = canvas.getBoundingClientRect();
+    const overlay = document.getElementById('transformOverlayCanvas').getBoundingClientRect();
+    if (Math.abs(output.width - ratio * output.height) > 2 || !aligned(output, overlay)) {
+      errors.push(['result frame', output.toJSON(), overlay.toJSON(), ratio]);
+    }
+    for (const image of [document.getElementById('transformSourcePreview'), document.getElementById('transformTargetPreview')]) {
       const rect = image.getBoundingClientRect();
       const frame = image.closest('.dropzone-preview');
       const bounds = frame.getBoundingClientRect();
-      const choose = frame.querySelector('.dropzone-label').getBoundingClientRect();
-      if (!rect.width || !rect.height || Math.abs(rect.width - ratio * rect.height) > 2 ||
-          rect.left < bounds.left - 1 || rect.right > bounds.right + 1 || rect.top < bounds.top - 1 || rect.bottom > choose.top + 1) {
-        errors.push([image.id, rect.toJSON(), ratio]);
+      if (Math.min(rect.width, rect.height) < 24 || Math.abs(rect.width - ratio * rect.height) > 2 ||
+          !aligned(rect, bounds) || getComputedStyle(image).objectFit !== 'cover') {
+        errors.push([image.id, rect.toJSON(), bounds.toJSON(), ratio]);
       }
     }
     return errors;
@@ -88,7 +88,10 @@ async function checkPair(page, output, [key, source, target]) {
   assert.equal(await page.locator('#transformPreset').count(), 0);
   assert.equal(await page.locator('[data-demo-key]').count(), PHOTOS.length);
   assert.equal(await page.locator('[data-demo-key][aria-pressed="true"]').getAttribute('data-demo-key'), PHOTOS[0][0]);
-  assert.equal(await page.locator('#transformPairMenu').inputValue(), PHOTOS[0][0]);
+  const placeholder = page.locator('#transformResultPlaceholder');
+  await placeholder.locator('#transformPrint[aria-hidden="true"]').waitFor({ state: 'visible' });
+  assert.match(await placeholder.innerText(), /generate/i, 'The initial prompt should point to Generate');
+  assert.equal(await page.locator('#utilitiesApp').getByRole('button', { name: /generate/i }).count(), 1);
   if (key !== PHOTOS[0][0]) {
     assert.equal(responses.length, 0, 'The default pair should not preload other photos');
     await page.locator(`[data-demo-key="${key}"]`).press('Enter');
@@ -104,6 +107,7 @@ async function checkPair(page, output, [key, source, target]) {
   assert(Math.abs(sw - sh * tw / th) <= 1, `${key}: derivatives have different aspect ratios`);
   assert.equal(cacheRequests.length, 0, 'Selecting a pair should only load its thumbnails');
   const readyMs = await generate(page);
+  assert(await placeholder.isHidden(), 'Generation should replace the initial prompt and artwork');
   assert.equal(cacheRequests.length, 1);
   assert(cacheRequests[0].includes(`/${key}-balanced`));
   assert.equal(responses.length, 3, 'A cold prepared result should reuse the two preview images');
@@ -139,21 +143,19 @@ async function checkPair(page, output, [key, source, target]) {
   console.log(`${key} reversed: ${reverseMs} ms to ready, ${await page.textContent('#transformDuration')} worker time`);
 }
 
-async function checkCompactMenu(page) {
-  const menu = page.locator('#transformPairMenu');
-  assert.equal(await menu.inputValue(), '', 'A reverse pair should clear the menu selection');
-  assert.equal(await menu.locator('option:enabled').count(), PHOTOS.length);
-  for (const [width, height, [key]] of [[390, 690, PHOTOS[1]], [568, 440, PHOTOS[2]]]) {
+async function checkCompactPresets(page) {
+  for (const [width, height, number] of [[390, 690, 2], [568, 440, 3]]) {
     await page.setViewportSize({ width, height });
-    await menu.selectOption(key);
+    await page.getByRole('button', { name: `Preset ${number}`, exact: true }).click();
     assert(await page.locator('#transformTimeline').isDisabled(), 'New selection must invalidate the old result');
+    assert(await page.locator('#transformResultPlaceholder').isVisible(), 'The initial prompt should return for each new pair');
     await generate(page);
     assert.equal(await page.textContent('#transformDuration'), 'Cached');
     await assertFit(page, width, height);
     await assertFit(page, 1440, 900);
-    assert.equal(await page.locator('[data-demo-key][aria-pressed="true"]').getAttribute('data-demo-key'), key);
+    assert.equal(await page.locator('[data-demo-key][aria-pressed="true"]').getAttribute('data-demo-key'), PHOTOS[number - 1][0]);
     await page.click(`[data-demo-key="${PHOTOS[0][0]}"]`);
-    assert.equal(await menu.inputValue(), PHOTOS[0][0], 'Desktop chip should update the compact menu');
+    assert.equal(await page.getByRole('button', { name: 'Preset 1' }).getAttribute('aria-pressed'), 'true');
   }
 }
 
@@ -197,7 +199,7 @@ async function checkPhotoPairs(browser, baseURL) {
       await markAnimationsSeen(page.context());
       await checkPair(page, output, pair);
       if (pair === PHOTOS[0]) {
-        await checkCompactMenu(page);
+        await checkCompactPresets(page);
         await checkUploads(page);
       }
     } finally {
