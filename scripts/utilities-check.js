@@ -1047,6 +1047,29 @@ async function assertImageTimeline(page, { reducedMotion = false } = {}) {
   }
 }
 
+async function checkPlaybackSpeedChange(page, buttonId, expectedSpeed) {
+  await page.waitForFunction(() => Number(document.getElementById('transformTimeline').value) > 150);
+  // Sample at the click and on the first changed frame. Encoding the canvas
+  // or waiting for Playwright between samples counts normal playback as a jump.
+  const before = await page.evaluate(id => {
+    const value = Number(document.getElementById('transformTimeline').value);
+    document.getElementById(id).click();
+    return value;
+  }, buttonId);
+  const nextFrame = await page.waitForFunction(previous => {
+    const value = Number(document.getElementById('transformTimeline').value);
+    return value !== previous && { value };
+  }, before, { timeout: 3000 });
+  const { value: after } = await nextFrame.jsonValue();
+  await nextFrame.dispose();
+  assert(
+    after >= before - 4 && after <= before + 40,
+    `Changing speed to ${expectedSpeed} should keep the current phase (was ${before}, now ${after}).`
+  );
+  assert(await page.textContent('#transformSpeedValue') === expectedSpeed, `Playback speed should be ${expectedSpeed}.`);
+  await waitForStatusMatch(page, 'Animating', 3000, 'speed change keeps playback running');
+}
+
 async function assertImageSpeedAndBackground(page) {
   const speedState = () =>
     page.evaluate(() => ({
@@ -1079,41 +1102,14 @@ async function assertImageSpeedAndBackground(page) {
   await seekImageTimeline(page, 0);
   await page.click('#transformPlayBtn');
   await waitForStatusMatch(page, 'Animating', 5000, 'half-speed playback starts');
-  await page.waitForFunction(() => Number(document.getElementById('transformTimeline').value) > 150);
-  const beforeSpeedChange = await readTimelineState(page);
-  await page.click('#transformSpeedUpBtn');
-  assert((await speedState()).value === '1.00x', 'Speed changes should apply while the animation is playing.');
-  await waitForStatusMatch(page, 'Animating', 3000, 'speed change keeps playback running');
-  await page.waitForFunction(
-    value => Number(document.getElementById('transformTimeline').value) !== value,
-    beforeSpeedChange.value,
-    { timeout: 3000 }
-  );
-  const afterSpeedUp = await readTimelineState(page);
-  assert(
-    afterSpeedUp.value >= beforeSpeedChange.value - 4 && afterSpeedUp.value <= beforeSpeedChange.value + 40,
-    `Speeding up mid-playback should keep the current phase (was ${beforeSpeedChange.value}, now ${afterSpeedUp.value}).`
-  );
+  await checkPlaybackSpeedChange(page, 'transformSpeedUpBtn', '1.00x');
   await waitForStatusMatch(page, 'Animation complete', 20000, 'speed-adjusted playback completes');
   assert((await readTimelineState(page)).value === 1000, 'Speed-adjusted playback should finish at the timeline end.');
 
   await seekImageTimeline(page, 0);
   await page.click('#transformPlayBtn');
   await waitForStatusMatch(page, 'Animating', 5000, 'slow-down playback starts');
-  await page.waitForFunction(() => Number(document.getElementById('transformTimeline').value) > 150);
-  const beforeSpeedDown = await readTimelineState(page);
-  await page.click('#transformSpeedDownBtn');
-  assert((await speedState()).value === '0.50x', 'Speeding down should apply while the animation is playing.');
-  await page.waitForFunction(
-    value => Number(document.getElementById('transformTimeline').value) !== value,
-    beforeSpeedDown.value,
-    { timeout: 3000 }
-  );
-  const afterSpeedDown = await readTimelineState(page);
-  assert(
-    afterSpeedDown.value >= beforeSpeedDown.value - 4 && afterSpeedDown.value <= beforeSpeedDown.value + 40,
-    `Slowing down mid-playback should keep the current phase (was ${beforeSpeedDown.value}, now ${afterSpeedDown.value}).`
-  );
+  await checkPlaybackSpeedChange(page, 'transformSpeedDownBtn', '0.50x');
   await waitForStatusMatch(page, 'Animation complete', 30000, 'slowed playback completes');
   assert((await readTimelineState(page)).value === 1000, 'Slowed playback should finish at the timeline end.');
 
