@@ -106,6 +106,14 @@ async function waitForStatusMatch(page, pattern, timeout = 15000, label = patter
   }
 }
 
+async function waitForLiveTransform(page, label) {
+  await waitForStatusMatch(page, 'Preparing|Analyzing|Assigning|Animating', 7000, `${label} started`);
+  // Live matching runs in the worker before playback starts. Check each phase
+  // independently so a slow match cannot consume the playback deadline.
+  await page.waitForSelector('#transformTimeline:enabled', { timeout: 30000 });
+  await waitForStatusMatch(page, 'Animation complete|Reduced motion', 15000, `${label} playback completed`);
+}
+
 async function waitForProgressFill(page, minimumPercent, timeout = 15000, label = `${minimumPercent}%`) {
   try {
     await page.waitForFunction((threshold) => {
@@ -1112,6 +1120,8 @@ async function assertImageSpeedAndBackground(page) {
   await checkPlaybackSpeedChange(page, 'transformSpeedDownBtn', '0.50x');
   await waitForStatusMatch(page, 'Animation complete', 30000, 'slowed playback completes');
   assert((await readTimelineState(page)).value === 1000, 'Slowed playback should finish at the timeline end.');
+  await page.click('#transformSpeedUpBtn');
+  assert((await speedState()).value === '1.00x', 'Restore normal speed before testing new transforms.');
 
   const stageState = () =>
     page.evaluate(() => ({
@@ -1882,14 +1892,12 @@ async function main() {
       assert(preview.source === beforeSwapPreviews[1 - index].source, `Swap loaded the wrong photo in slot ${index}.`);
       assert(preview.pixels !== beforeSwapPreviews[index].pixels, `Swap left the old thumbnail in slot ${index}.`);
     }
-    await waitForStatusMatch(page, 'Preparing|Analyzing|Assigning|Animating', 7000);
-    await waitForStatusMatch(page, 'Transform ready|Animation complete|Reduced motion', 30000);
+    await waitForLiveTransform(page, 'swapped pair');
 
     await page.setInputFiles('#transformSourceInput', sourcePath);
     await page.setInputFiles('#transformTargetInput', targetPath);
     await page.click('#transformGenerateBtn');
-    await waitForStatusMatch(page, 'Preparing|Analyzing|Assigning|Animating', 7000);
-    await waitForStatusMatch(page, 'Transform ready|Animation complete|Reduced motion', 30000);
+    await waitForLiveTransform(page, 'uploaded pair');
 
     const uploadedState = await page.evaluate(() => ({
       status: (() => {
@@ -1936,8 +1944,7 @@ async function main() {
     await page.setInputFiles('#transformSourceInput', whiteHeavySourcePath);
     await page.setInputFiles('#transformTargetInput', whiteHeavyTargetPath);
     await page.click('#transformGenerateBtn');
-    await waitForStatusMatch(page, 'Preparing|Analyzing|Assigning|Animating', 7000);
-    await waitForStatusMatch(page, 'Transform ready|Animation complete|Reduced motion', 30000);
+    await waitForLiveTransform(page, 'white-heavy pair');
 
     assert(/^\d+ ms$/.test(await page.textContent('#transformDuration')), 'Fresh uploads should show measured compute time.');
     const whiteHeavySourcePixels = await readCanvasPixels(page, 'transformSourceCanvas');
