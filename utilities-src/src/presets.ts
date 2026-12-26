@@ -10,8 +10,8 @@ const FAST_PRESET: TransformPreset = {
 };
 const BALANCED_PRESET: TransformPreset = {
   id: 'balanced',
-  label: 'Balanced',
-  maxDimension: 384,
+  label: 'High',
+  maxDimension: 448,
   quantizationBits: 5,
   animationDurationMs: 3200,
   animationParticleBudget: 1800
@@ -33,10 +33,4 @@ export const TRANSFORM_PRESETS = {
 
 export function getPreset(presetId: TransformPresetId): TransformPreset {
   return TRANSFORM_PRESETS[presetId];
-}
-
-export const VALID_PRESET_IDS = Object.keys(TRANSFORM_PRESETS) as TransformPresetId[];
-
-export function isTransformPresetId(value: string): value is TransformPresetId {
-  return VALID_PRESET_IDS.includes(value as TransformPresetId);
 }

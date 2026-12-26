@@ -18,9 +18,11 @@ function showUtilityLoadRecovery() {
 window.addEventListener('vite:preloadError', showUtilityLoadRecovery);
 window.addEventListener('utility-load-error', showUtilityLoadRecovery);
 
-import { getPreset, isTransformPresetId } from './presets';
+import { getPreset } from './presets';
+import { drawTransformPrint } from './transformPrint';
+import { drawCover, imageSize, type TransformImage } from './imageGeometry';
 import { PRECOMPUTED_BUILT_IN_TRANSFORM_ASSETS } from './builtInTransformAssets';
-import { buildTransformRenderPlan } from './transformRenderPlan';
+import type { TransformRenderPlan } from './transformRenderPlan';
 import {
   buildBuiltInTransformCacheKey,
   cloneCachedBuiltInTransform,
@@ -55,11 +57,13 @@ interface ActiveTransform {
   assignment: Uint32Array;
 }
 
+const IMAGE_PROFILE = getPreset('balanced');
 const MAX_IMAGE_FILE_BYTES = 20 * 1024 * 1024;
 const PRECOMPUTED_ASSET_TIMEOUT_MS = 8_000;
 const IMAGE_LOAD_TIMEOUT_MS = 12_000;
 const WORKER_START_TIMEOUT_MS = 10_000;
-const TARGET_ANIMATION_FRAME_MS = 1000 / 60;
+// 60 Hz timestamps alternate between 16.6 and 16.7 ms in Chromium.
+const TARGET_ANIMATION_FRAME_MS = 1000 / 60 - 0.5;
 const TRANSFORM_SPEED_STEPS = [0.1, 0.25, 0.5, 1, 1.5, 2];
 const DEFAULT_TRANSFORM_SPEED_INDEX = 3;
 
@@ -92,13 +96,16 @@ async function withAbortDeadline<T>(
   }
 }
 
+function closeBitmap(image: TransformImage | null) {
+  if (image && 'close' in image) image.close();
+}
+
 class UtilitiesApp {
   private reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   private readonly reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
   private readonly root: HTMLElement;
   private readonly sourceInput: HTMLInputElement;
   private readonly targetInput: HTMLInputElement;
-  private readonly presetSelect: HTMLSelectElement;
   private readonly generateButton: HTMLButtonElement;
   private readonly swapButton: HTMLButtonElement;
   private readonly resetButton: HTMLButtonElement;
@@ -137,6 +144,8 @@ class UtilitiesApp {
   private readonly speedValue: HTMLOutputElement;
   private readonly backgroundButton: HTMLButtonElement;
   private readonly resultPanel: HTMLElement;
+  private readonly print: HTMLCanvasElement;
+  private readonly prompt: HTMLElement;
   private readonly demoButtons: HTMLButtonElement[];
   private readonly builtInTransformCache = new Map<string, CachedBuiltInTransform>();
 
@@ -149,7 +158,7 @@ class UtilitiesApp {
   private workerStartTimeoutId: number | null = null;
   private activeTransform: ActiveTransform | null = null;
   private animationState: TransformAnimationState | null = null;
-  private animationFramePixels: Uint8ClampedArray | null = null;
+  private frameImageData: ImageData | null = null;
   private finalResultImageData: ImageData | null = null;
   private animationFrameId = 0;
   private animationStartedAt = 0;
@@ -164,7 +173,6 @@ class UtilitiesApp {
     this.root = root;
     this.sourceInput = this.requireElement('transformSourceInput');
     this.targetInput = this.requireElement('transformTargetInput');
-    this.presetSelect = this.requireElement('transformPreset');
     this.generateButton = this.requireElement('transformGenerateBtn');
     this.swapButton = this.requireElement('transformSwapBtn');
     this.resetButton = this.requireElement('transformResetBtn');
@@ -198,6 +206,8 @@ class UtilitiesApp {
     this.targetCanvas = this.requireElement('transformTargetCanvas');
     this.resultCanvas = this.requireElement('transformResultCanvas');
     this.overlayCanvas = this.requireElement('transformOverlayCanvas');
+    this.print = this.requireElement('transformPrint');
+    this.prompt = this.requireElement('transformPrompt');
     this.demoButtons = Array.from(this.root.querySelectorAll<HTMLButtonElement>('[data-demo-key]'));
 
     this.sourceContext = this.getContext(this.sourceCanvas);
@@ -239,15 +249,6 @@ class UtilitiesApp {
     this.speedDownButton.addEventListener('click', () => this.stepTransformSpeed(-1));
     this.speedUpButton.addEventListener('click', () => this.stepTransformSpeed(1));
     this.backgroundButton.addEventListener('click', () => this.toggleCanvasBackground());
-    this.presetSelect.addEventListener('change', () => {
-      const preset = getPreset(this.selectedPreset);
-      if (this.activeTransform) {
-        this.invalidateComputedState(`Preset changed to ${preset.label}. Generate again to rebuild the transform.`);
-        return;
-      }
-      this.progressMeta.textContent = `${preset.label} preset · up to ${preset.maxDimension}px working size`;
-    });
-
     this.demoButtons.forEach((button) => {
       button.addEventListener('click', () => {
         const demoKey = button.dataset.demoKey;
@@ -289,11 +290,7 @@ class UtilitiesApp {
     this.syncSelectionLabels();
     this.syncButtons();
     this.syncSpeedControl();
-    this.applyDemo('pattern-face');
-  }
-
-  private get selectedPreset(): TransformPresetId {
-    return isTransformPresetId(this.presetSelect.value) ? this.presetSelect.value : 'balanced';
+    this.applyDemo('photo-340-5822');
   }
 
   private requireElement<T extends HTMLElement>(id: string) {
@@ -360,7 +357,7 @@ class UtilitiesApp {
     }
 
     if (!file.type.startsWith('image/')) {
-      this.rejectFileSelection(kind, 'Unable to load unsupported file type.', 'Please select an image file.', file);
+      this.rejectFileSelection(kind, 'Unable to load unsupported file type.', 'Please select an image file.');
       return;
     }
     if (file.size > MAX_IMAGE_FILE_BYTES) {
@@ -388,25 +385,18 @@ class UtilitiesApp {
     this.invalidateComputedState('Selection updated. Generate again to rebuild the transform.');
   }
 
-  private rejectFileSelection(kind: SelectionKind, message: string, meta: string, file?: File) {
-    const nextSelection: ImageSelection | null = file
-      ? {
-          kind: 'file',
-          label: file.name,
-          file
-        }
-      : null;
-
+  private rejectFileSelection(kind: SelectionKind, message: string, meta: string) {
     this.discardActiveRequest();
     this.clearActiveDemo();
     if (kind === 'source') {
-      this.sourceSelection = nextSelection;
+      this.sourceSelection = null;
       this.sourceInput.value = '';
     } else {
-      this.targetSelection = nextSelection;
+      this.targetSelection = null;
       this.targetInput.value = '';
     }
     this.syncSelectionLabels();
+    this.invalidateComputedState(message);
     this.setState('error', message);
     this.setProgress(0, message, meta);
   }
@@ -459,6 +449,7 @@ class UtilitiesApp {
   private syncSelectionLabels() {
     this.sourceSelectionLabel.textContent = this.sourceSelection ? this.sourceSelection.label : 'No source selected';
     this.targetSelectionLabel.textContent = this.targetSelection ? this.targetSelection.label : 'No target selected';
+    this.print.hidden = true;
     this.syncPreview('source', this.sourceSelection);
     this.syncPreview('target', this.targetSelection);
     this.syncButtons();
@@ -474,9 +465,21 @@ class UtilitiesApp {
       ? (this.previewUrls[kind] = URL.createObjectURL(selection.file))
       : selection?.url;
     preview.hidden = !source;
+    if (kind === 'target') this.root.style.removeProperty('--transform-ratio');
+    preview.onload = () => {
+      if (kind === 'target' && preview.naturalWidth && preview.naturalHeight) {
+        const size = resolveOutputDimensions(preview.naturalWidth, preview.naturalHeight, IMAGE_PROFILE.maxDimension);
+        this.root.style.setProperty('--transform-ratio', String(size.width / size.height));
+      }
+      const sourceImage = this.requireElement<HTMLImageElement>('transformSourcePreview');
+      const targetImage = this.requireElement<HTMLImageElement>('transformTargetPreview');
+      if (this.print.hidden && [sourceImage, targetImage].every(image => !image.hidden && image.complete && image.naturalWidth)) {
+        drawTransformPrint(this.print, sourceImage, targetImage);
+      }
+    };
+    preview.onerror = () => { preview.hidden = true; };
     if (source) preview.src = source;
     else preview.removeAttribute('src');
-    preview.onerror = () => { preview.hidden = true; };
   }
 
   private syncButtons() {
@@ -505,8 +508,13 @@ class UtilitiesApp {
       this.playButton.setAttribute('aria-label', 'Play animation');
     }
 
-    this.presetSelect.disabled = isProcessing;
     this.generateButton.disabled = !hasBothSelections || isProcessing;
+    if (!hasResult) {
+      this.prompt.textContent = isProcessing ? 'Matching pixels…'
+        : this.state === 'error' ? 'Check your images and try again.'
+        : hasBothSelections ? 'Press Generate to animate this pair.'
+        : 'Choose a preset or upload two images.';
+    }
     this.swapButton.disabled = !hasBothSelections || isProcessing;
     this.resetButton.disabled = false;
     this.resetButton.textContent = isProcessing ? 'Cancel' : 'Reset';
@@ -519,6 +527,7 @@ class UtilitiesApp {
     const value = Math.round(clamp(phase, 0, 1) * 1000);
     const percent = `${Math.round(value / 10)}%`;
     this.timeline.value = String(value);
+    this.timeline.style.setProperty('--played', percent);
     this.timeline.setAttribute('aria-valuetext', percent);
     this.timelinePosition.value = percent;
   }
@@ -632,7 +641,7 @@ class UtilitiesApp {
     this.pauseAnimation();
     this.activeTransform = null;
     this.animationState = null;
-    this.animationFramePixels = null;
+    this.frameImageData = null;
     this.finalResultImageData = null;
     this.setSupportPanelsVisible(false);
     this.clearDiagnostics();
@@ -654,14 +663,14 @@ class UtilitiesApp {
     this.outputSize.textContent = '—';
     this.pixelCount.textContent = '—';
     this.duration.textContent = '—';
-    const preset = getPreset(this.selectedPreset);
-    this.setState('idle', statusText);
+    const preset = IMAGE_PROFILE;
+    this.setState(this.sourceSelection && this.targetSelection ? 'ready' : 'idle', statusText);
     this.setProgress(
       0,
       this.sourceSelection && this.targetSelection
         ? 'Ready.'
         : 'Ready for input.',
-      `${preset.label} preset · up to ${preset.maxDimension}px working size`
+      `Up to ${preset.maxDimension}px`
     );
   }
 
@@ -703,7 +712,7 @@ class UtilitiesApp {
     return cached ? cloneCachedBuiltInTransform(cached, requestId) : null;
   }
 
-  private storeBuiltInTransform(message: WorkerSuccessMessage, renderPlan: ReturnType<typeof buildTransformRenderPlan>) {
+  private storeBuiltInTransform(message: WorkerSuccessMessage, renderPlan: TransformRenderPlan) {
     const cacheKey = this.getBuiltInTransformCacheKey(message.metadata.presetId);
     if (!cacheKey) {
       return;
@@ -739,18 +748,19 @@ class UtilitiesApp {
     const sourceSelection = this.sourceSelection;
     const targetSelection = this.targetSelection;
     if (!sourceSelection || !targetSelection) return null;
+    const key = buildBuiltInTransformCacheKey(sourceSelection, targetSelection, presetId);
+    if (!key) return null;
     const serialized = await this.loadPrecomputedBuiltInTransformAsset(presetId, signal);
-    if (!serialized) {
-      return null;
-    }
+    if (!serialized || signal.aborted) return null;
+    const hydrated = hydratePrecomputedBuiltInTransform(serialized, key);
 
     let sourceBitmap: ImageBitmap | null = null;
     let targetBitmap: ImageBitmap | null = null;
 
     try {
       const settled = await Promise.allSettled([
-        this.selectionToBitmap(sourceSelection, signal),
-        this.selectionToBitmap(targetSelection, signal)
+        this.demoBitmap('transformSourcePreview', sourceSelection, signal),
+        this.demoBitmap('transformTargetPreview', targetSelection, signal)
       ]);
       const sourceResult = settled[0];
       const targetResult = settled[1];
@@ -772,9 +782,8 @@ class UtilitiesApp {
       sourceBitmap = sourceResult.value;
       targetBitmap = targetResult.value;
 
-      const hydrated = hydratePrecomputedBuiltInTransform(serialized);
       const preset = getPreset(presetId);
-      const prepared = this.prepareBitmapsOnMainThread(sourceBitmap, targetBitmap, preset.maxDimension);
+      const prepared = this.prepareImagesOnMainThread(sourceBitmap, targetBitmap, preset.maxDimension);
       sourceBitmap.close();
       targetBitmap.close();
       sourceBitmap = null;
@@ -782,7 +791,11 @@ class UtilitiesApp {
 
       if (
         prepared.source.width !== hydrated.metadata.outputWidth ||
-        prepared.source.height !== hydrated.metadata.outputHeight
+        prepared.source.height !== hydrated.metadata.outputHeight ||
+        prepared.source.originalWidth !== hydrated.metadata.sourceOriginalWidth ||
+        prepared.source.originalHeight !== hydrated.metadata.sourceOriginalHeight ||
+        prepared.target.originalWidth !== hydrated.metadata.targetOriginalWidth ||
+        prepared.target.originalHeight !== hydrated.metadata.targetOriginalHeight
       ) {
         throw new Error('Precomputed built-in transform dimensions do not match the prepared demo assets.');
       }
@@ -794,15 +807,7 @@ class UtilitiesApp {
           source: prepared.source,
           target: prepared.target,
           assignment: hydrated.assignment,
-          metadata: {
-            ...hydrated.metadata,
-            sourceOriginalWidth: prepared.source.originalWidth,
-            sourceOriginalHeight: prepared.source.originalHeight,
-            targetOriginalWidth: prepared.target.originalWidth,
-            targetOriginalHeight: prepared.target.originalHeight,
-            sourceScaled: prepared.source.scaled,
-            targetScaled: prepared.target.scaled
-          }
+          metadata: hydrated.metadata
         },
         renderPlan: {
           finalPixels: new Uint8ClampedArray(hydrated.finalPixels),
@@ -827,7 +832,7 @@ class UtilitiesApp {
     this.pauseAnimation();
     this.activeTransform = null;
     this.animationState = null;
-    this.animationFramePixels = null;
+    this.frameImageData = null;
     this.finalResultImageData = null;
     this.setSupportPanelsVisible(false);
     this.clearDiagnostics();
@@ -839,11 +844,11 @@ class UtilitiesApp {
     this.clearResultSurfaces();
 
     const requestId = ++this.activeRequestId;
-    const preset = getPreset(this.selectedPreset);
+    const preset = IMAGE_PROFILE;
     const cachedTransform = this.getCachedBuiltInTransform(requestId, preset.id);
     if (cachedTransform) {
       this.setState('processing', 'Loading cached built-in transform…');
-      this.setProgress(0.98, 'Restoring built-in pair from cache…', `${preset.label} preset · cached demo pair`);
+      this.setProgress(0.98, 'Restoring built-in pair from cache…', 'Cached demo pair');
       this.applyTransformSuccess(
         cachedTransform.message,
         {
@@ -851,7 +856,7 @@ class UtilitiesApp {
           tintStrengthByTarget: new Float32Array(cachedTransform.tintStrengthByTarget),
           cheatedTargetPixels: new Uint8Array(cachedTransform.cheatedTargetPixels)
         },
-        false
+        'memory'
       );
       return;
     }
@@ -863,15 +868,15 @@ class UtilitiesApp {
     const precomputedBuiltInTransformUrl = this.getPrecomputedBuiltInTransformAssetUrl(preset.id);
     if (precomputedBuiltInTransformUrl) {
       this.setState('processing', 'Loading precomputed built-in transform…');
-      this.setProgress(0.08, 'Loading precomputed demo asset…', `${preset.label} preset · shipped demo cache`);
+      this.setProgress(0.08, 'Loading precomputed demo asset…', 'Precomputed demo');
 
       try {
         const precomputedBuiltInTransform = await this.restorePrecomputedBuiltInTransform(requestId, preset.id, preparationSignal);
         if (!this.isCurrentRequest(requestId)) return;
         if (precomputedBuiltInTransform) {
           this.clearPreparationController(preparationController);
-          this.setProgress(0.98, 'Restoring precomputed built-in transform…', `${preset.label} preset · shipped demo cache`);
-          this.applyTransformSuccess(precomputedBuiltInTransform.message, precomputedBuiltInTransform.renderPlan);
+          this.setProgress(0.98, 'Restoring precomputed built-in transform…', 'Precomputed demo');
+          this.applyTransformSuccess(precomputedBuiltInTransform.message, precomputedBuiltInTransform.renderPlan, 'precomputed');
           return;
         }
       } catch (error) {
@@ -881,7 +886,7 @@ class UtilitiesApp {
           error instanceof Error
             ? `${error.message} Falling back to live generation…`
             : 'Precomputed demo unavailable. Falling back to live generation…',
-          `${preset.label} preset · live fallback`
+          'Computing locally'
         );
       }
     }
@@ -898,25 +903,25 @@ class UtilitiesApp {
     this.setProgress(
       0.02,
       'Loading image data…',
-      `${preset.label} preset · up to ${preset.maxDimension}px working size`
+      `Up to ${preset.maxDimension}px`
     );
 
-    let sourceBitmap: ImageBitmap | null = null;
-    let targetBitmap: ImageBitmap | null = null;
+    let sourceImage: TransformImage | null = null;
+    let targetImage: TransformImage | null = null;
     try {
       const bitmapResults = await Promise.allSettled([
-        this.selectionToBitmap(this.sourceSelection, preparationSignal),
-        this.selectionToBitmap(this.targetSelection, preparationSignal)
+        this.loadImage('source', this.sourceSelection, preparationSignal),
+        this.loadImage('target', this.targetSelection, preparationSignal)
       ]);
       const sourceResult = bitmapResults[0];
       const targetResult = bitmapResults[1];
 
       if (sourceResult.status !== 'fulfilled' || targetResult.status !== 'fulfilled') {
         if (sourceResult.status === 'fulfilled') {
-          sourceResult.value.close();
+          closeBitmap(sourceResult.value);
         }
         if (targetResult.status === 'fulfilled') {
-          targetResult.value.close();
+          closeBitmap(targetResult.value);
         }
         const rejection =
           sourceResult.status === 'rejected'
@@ -927,12 +932,12 @@ class UtilitiesApp {
         throw rejection;
       }
 
-      sourceBitmap = sourceResult.value;
-      targetBitmap = targetResult.value;
+      sourceImage = sourceResult.value;
+      targetImage = targetResult.value;
 
       if (!this.isCurrentRequest(requestId)) {
-        sourceBitmap.close();
-        targetBitmap.close();
+        closeBitmap(sourceImage);
+        closeBitmap(targetImage);
         return;
       }
 
@@ -943,31 +948,29 @@ class UtilitiesApp {
       } catch (_error) {
         throw new Error('Image transform worker could not start. Press Generate to retry.');
       }
-      const supportsBitmapPath = typeof OffscreenCanvas === 'function';
-
-      if (supportsBitmapPath) {
+      if (typeof OffscreenCanvas === 'function' && 'close' in sourceImage && 'close' in targetImage) {
         const request: WorkerRequest = {
           type: 'transform',
           requestId,
-          presetId: this.selectedPreset,
-          sourceBitmap,
-          targetBitmap
+          presetId: preset.id,
+          sourceBitmap: sourceImage,
+          targetBitmap: targetImage
         };
 
         this.activeWorkerRequestId = requestId;
-        worker.postMessage(request, [sourceBitmap, targetBitmap]);
+        worker.postMessage(request, [sourceImage, targetImage]);
         this.armWorkerStartTimeout(worker, requestId);
         return;
       }
 
-      const prepared = this.prepareBitmapsOnMainThread(sourceBitmap, targetBitmap, preset.maxDimension);
-      sourceBitmap.close();
-      targetBitmap.close();
+      const prepared = this.prepareImagesOnMainThread(sourceImage, targetImage, preset.maxDimension);
+      closeBitmap(sourceImage);
+      closeBitmap(targetImage);
 
       const request: WorkerRequest = {
         type: 'transform-prepared',
         requestId,
-        presetId: this.selectedPreset,
+        presetId: preset.id,
         source: prepared.source,
         target: prepared.target
       };
@@ -977,8 +980,8 @@ class UtilitiesApp {
       this.armWorkerStartTimeout(worker, requestId);
     } catch (error) {
       this.clearPreparationController(preparationController);
-      sourceBitmap?.close();
-      targetBitmap?.close();
+      closeBitmap(sourceImage);
+      closeBitmap(targetImage);
       if (this.activeWorkerRequestId === requestId) this.abandonActiveComputation();
       if (!this.isCurrentRequest(requestId)) {
         return;
@@ -986,7 +989,7 @@ class UtilitiesApp {
       const message = error instanceof Error ? error.message : 'Unable to load the selected images.';
       const workerError = message.toLowerCase().includes('worker');
       this.setState('error', message);
-      this.setProgress(0, workerError ? message : 'Image preparation failed.',
+      this.setProgress(0, message,
         workerError ? 'Press Generate to retry.' : 'Try different files or a demo pair.');
     }
   }
@@ -1058,7 +1061,7 @@ class UtilitiesApp {
       this.clearActiveWorkerRequest(message.requestId);
       this.clearDiagnostics();
       this.setState('error', message.message);
-      this.setProgress(0, message.message, 'Try a different image pair or preset.');
+      this.setProgress(0, message.message, 'Try a different image pair.');
       return;
     }
 
@@ -1071,13 +1074,14 @@ class UtilitiesApp {
     }
 
     this.clearActiveWorkerRequest(message.requestId);
-    this.applyTransformSuccess(message);
+    const { renderPlan, ...result } = message;
+    this.applyTransformSuccess(result, renderPlan, 'worker');
   }
 
   private applyTransformSuccess(
     message: WorkerSuccessMessage,
-    precomputedRenderPlan?: ReturnType<typeof buildTransformRenderPlan>,
-    shouldStoreBuiltInTransform: boolean = true
+    renderPlan: TransformRenderPlan,
+    origin: 'memory' | 'precomputed' | 'worker'
   ) {
     const transform: ActiveTransform = {
       metadata: message.metadata,
@@ -1093,7 +1097,7 @@ class UtilitiesApp {
     this.setSupportPanelsVisible(true);
     this.updateCanvasPlaceholder(this.sourcePlaceholder, false);
     this.updateCanvasPlaceholder(this.targetPlaceholder, false);
-    this.configureCanvasAspect(transform.metadata.outputWidth, transform.metadata.outputHeight);
+    this.root.style.setProperty('--transform-ratio', String(transform.metadata.outputWidth / transform.metadata.outputHeight));
 
     this.sourceMeta.textContent = this.describeImageMeta(
       transform.metadata.sourceOriginalWidth,
@@ -1111,24 +1115,9 @@ class UtilitiesApp {
     );
     this.outputSize.textContent = `${transform.metadata.outputWidth} × ${transform.metadata.outputHeight}`;
     this.pixelCount.textContent = transform.metadata.pixelCount.toLocaleString();
-    this.duration.textContent = `${transform.metadata.processingMs.toFixed(0)} ms`;
-    const renderPlan =
-      precomputedRenderPlan ??
-      buildTransformRenderPlan(
-        {
-          width: transform.source.width,
-          height: transform.source.height,
-          pixels: transform.source.pixels
-        },
-        {
-          width: transform.target.width,
-          height: transform.target.height,
-          pixels: transform.target.pixels
-        },
-        transform.assignment,
-        transform.metadata.quantizationBits
-      );
-    if (shouldStoreBuiltInTransform) {
+    const cached = origin !== 'worker';
+    this.duration.textContent = cached ? 'Cached' : `${transform.metadata.processingMs.toFixed(0)} ms`;
+    if (origin !== 'memory') {
       this.storeBuiltInTransform(message, renderPlan);
     }
     const finalResultPixels = renderPlan.finalPixels;
@@ -1147,24 +1136,25 @@ class UtilitiesApp {
       cheatedTargetPixels: renderPlan.cheatedTargetPixels,
       preset: getPreset(transform.metadata.presetId)
     });
-    this.animationFramePixels = new Uint8ClampedArray(finalResultPixels.length);
+    this.frameImageData = new ImageData(transform.metadata.outputWidth, transform.metadata.outputHeight);
 
     this.resetResultCanvas();
 
+    const summary = cached ? 'Cached demo' : `${transform.metadata.matcherStrategy} · analyze ${transform.metadata.timingsMs.analyze.toFixed(0)} ms · assign ${transform.metadata.timingsMs.assign.toFixed(0)} ms`;
     if (this.reducedMotion) {
       this.renderCompleteResult();
       this.setState('complete', 'Transform ready. Reduced motion is enabled, so the final result is shown immediately.');
       this.setProgress(
         1,
         'Transform complete.',
-        `${transform.metadata.matcherStrategy} · analyze ${transform.metadata.timingsMs.analyze.toFixed(0)} ms · assign ${transform.metadata.timingsMs.assign.toFixed(0)} ms`
+        summary
       );
     } else {
       this.setState('ready', 'Transform ready. Press play or replay to run the animation.');
       this.setProgress(
         0,
         'Transform ready to animate.',
-        `${transform.metadata.matcherStrategy} · analyze ${transform.metadata.timingsMs.analyze.toFixed(0)} ms · assign ${transform.metadata.timingsMs.assign.toFixed(0)} ms`
+        summary
       );
       this.playAnimation();
     }
@@ -1176,13 +1166,6 @@ class UtilitiesApp {
       height: transfer.height,
       pixels: new Uint8ClampedArray(arrayBufferLikeToArrayBuffer(transfer.pixels))
     };
-  }
-
-  private configureCanvasAspect(width: number, height: number) {
-    const ratio = `${width} / ${height}`;
-    this.sourceCanvas.parentElement?.style.setProperty('--canvas-aspect', ratio);
-    this.targetCanvas.parentElement?.style.setProperty('--canvas-aspect', ratio);
-    this.resultCanvas.parentElement?.style.setProperty('--canvas-aspect', ratio);
   }
 
   private describeImageMeta(originalWidth: number, originalHeight: number, width: number, height: number, scaled: boolean) {
@@ -1235,28 +1218,9 @@ class UtilitiesApp {
   }
 
   private renderAnimationFrame(phase: number) {
-    if (!this.animationState) {
-      return;
-    }
-
-    if (!this.animationFramePixels || this.animationFramePixels.length !== this.animationState.finalPixels.length) {
-      this.animationFramePixels = new Uint8ClampedArray(this.animationState.finalPixels.length);
-    }
-
-    const framePixels = renderTransformAnimationPixels(
-      this.animationState,
-      phase,
-      this.animationFramePixels
-    );
-    const imageDataPixels =
-      framePixels.buffer instanceof ArrayBuffer ? framePixels : new Uint8ClampedArray(framePixels);
-    this.resultContext.putImageData(
-      new ImageData(imageDataPixels as Uint8ClampedArray<ArrayBuffer>, this.animationState.width, this.animationState.height),
-      0,
-      0
-    );
-
-    this.overlayContext.clearRect(0, 0, this.overlayCanvas.width, this.overlayCanvas.height);
+    if (!this.animationState || !this.frameImageData) return;
+    renderTransformAnimationPixels(this.animationState, phase, this.frameImageData.data);
+    this.resultContext.putImageData(this.frameImageData, 0, 0);
     this.syncTimeline(phase);
   }
 
@@ -1321,7 +1285,7 @@ class UtilitiesApp {
 
       const elapsedMs = this.animationElapsedMs + (timestamp - this.animationStartedAt) * this.animationSpeed;
       const phase = clamp(elapsedMs / durationMs, 0, 1);
-      this.renderAnimationFrame(phase);
+      if (phase < 1) this.renderAnimationFrame(phase);
       this.setProgress(
         phase,
         `Animating reconstruction… ${Math.round(phase * 100)}%`,
@@ -1375,8 +1339,7 @@ class UtilitiesApp {
   }
 
   private getAnimationDurationMs(): number {
-    const preset = getPreset(this.activeTransform?.metadata.presetId ?? this.selectedPreset);
-    return preset.animationDurationMs;
+    return IMAGE_PROFILE.animationDurationMs;
   }
 
   private get animationSpeed(): number {
@@ -1452,16 +1415,47 @@ class UtilitiesApp {
     await this.generateTransform();
   }
 
-  private async selectionToBitmap(selection: ImageSelection, signal: AbortSignal): Promise<ImageBitmap> {
-    const file = selection.file;
-    if (selection.kind === 'file' && file) {
-      return withAbortDeadline(signal, IMAGE_LOAD_TIMEOUT_MS, 'Image decoding timed out.', async (decodeSignal) => {
-        const bitmap = createImageBitmap(file);
-        void bitmap.then((value) => { if (decodeSignal.aborted) value.close(); }, () => {});
+  // An already decoded preview is the complete demo file. Reuse it after
+  // fetching the cache instead of downloading and decoding both photos twice.
+  private async demoBitmap(id: string, selection: ImageSelection, signal: AbortSignal) {
+    const preview = document.getElementById(id);
+    if (preview instanceof HTMLImageElement && preview.complete && preview.naturalWidth && selection.url &&
+        preview.currentSrc === new URL(selection.url, document.baseURI).href) {
+      return withAbortDeadline(signal, IMAGE_LOAD_TIMEOUT_MS, 'Demo image decoding timed out.', async decodeSignal => {
+        const bitmap = await createImageBitmap(preview);
+        if (decodeSignal.aborted) bitmap.close();
         return bitmap;
       });
     }
+    return this.fetchDemoBitmap(selection, signal);
+  }
 
+  private async loadImage(kind: SelectionKind, selection: ImageSelection, signal: AbortSignal): Promise<TransformImage> {
+    const file = selection.file;
+    if (!file) return this.fetchDemoBitmap(selection, signal);
+    return withAbortDeadline(signal, IMAGE_LOAD_TIMEOUT_MS, `The ${kind} image took too long to decode.`, async decodeSignal => {
+      // Raster files normally transfer directly to the worker. Some formats,
+      // including SVG, can render in an <img> but cannot decode from a Blob.
+      if (file.type !== 'image/svg+xml' && typeof createImageBitmap === 'function') {
+        const bitmap = await createImageBitmap(file).catch(() => null);
+        if (bitmap) {
+          if (decodeSignal.aborted) bitmap.close();
+          return bitmap;
+        }
+      }
+      decodeSignal.throwIfAborted();
+      const preview = this.requireElement<HTMLImageElement>(kind === 'source' ? 'transformSourcePreview' : 'transformTargetPreview');
+      try {
+        await preview.decode();
+      } catch {
+        throw new Error(`Unable to decode the ${kind} image. Check its format or try another file.`);
+      }
+      decodeSignal.throwIfAborted();
+      return preview;
+    });
+  }
+
+  private async fetchDemoBitmap(selection: ImageSelection, signal: AbortSignal): Promise<ImageBitmap> {
     const url = selection.url;
     if (selection.kind === 'demo' && url) {
       return withAbortDeadline(signal, IMAGE_LOAD_TIMEOUT_MS, `Demo image ${selection.label} timed out.`,
@@ -1479,56 +1473,28 @@ class UtilitiesApp {
     throw new Error('The selected image could not be decoded.');
   }
 
-  private prepareBitmapsOnMainThread(sourceBitmap: ImageBitmap, targetBitmap: ImageBitmap, maxDimension: number) {
-    const outputSize = resolveOutputDimensions(targetBitmap.width, targetBitmap.height, maxDimension);
-    const source = this.rasterizeBitmap(sourceBitmap, outputSize.width, outputSize.height);
-    const target = this.rasterizeBitmap(targetBitmap, outputSize.width, outputSize.height);
-
+  private prepareImagesOnMainThread(source: TransformImage, target: TransformImage, maxDimension: number) {
+    const size = imageSize(target);
+    const { width, height } = resolveOutputDimensions(size.width, size.height, maxDimension);
     return {
-      source: {
-        width: source.width,
-        height: source.height,
-        pixels: source.pixels.buffer,
-        originalWidth: sourceBitmap.width,
-        originalHeight: sourceBitmap.height,
-        scaled: sourceBitmap.width !== outputSize.width || sourceBitmap.height !== outputSize.height
-      },
-      target: {
-        width: target.width,
-        height: target.height,
-        pixels: target.pixels.buffer,
-        originalWidth: targetBitmap.width,
-        originalHeight: targetBitmap.height,
-        scaled: targetBitmap.width !== outputSize.width || targetBitmap.height !== outputSize.height
-      }
+      source: this.rasterizeImage(source, width, height),
+      target: this.rasterizeImage(target, width, height)
     };
   }
 
-  private rasterizeBitmap(bitmap: ImageBitmap, width: number, height: number) {
+  private rasterizeImage(image: TransformImage, width: number, height: number): PreparedImageTransfer {
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext('2d', { alpha: false });
-    if (!context) {
-      throw new Error('Unable to create a canvas for image preparation.');
-    }
-
-    const scale = Math.max(width / bitmap.width, height / bitmap.height);
-    const drawnWidth = bitmap.width * scale;
-    const drawnHeight = bitmap.height * scale;
-    const drawnX = (width - drawnWidth) / 2;
-    const drawnY = (height - drawnHeight) / 2;
-
-    context.imageSmoothingEnabled = true;
-    context.imageSmoothingQuality = 'high';
-    context.clearRect(0, 0, width, height);
-    context.drawImage(bitmap, drawnX, drawnY, drawnWidth, drawnHeight);
-    const imageData = context.getImageData(0, 0, width, height);
-
+    if (!context) throw new Error('Unable to create a canvas for image preparation.');
+    const original = imageSize(image);
     return {
-      width,
-      height,
-      pixels: imageData.data
+      width, height,
+      originalWidth: original.width,
+      originalHeight: original.height,
+      scaled: original.width !== width || original.height !== height,
+      pixels: drawCover(context, image, width, height).buffer
     };
   }
 }

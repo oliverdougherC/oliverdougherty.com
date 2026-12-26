@@ -15,7 +15,7 @@ describe('CI changed-file selection', () => {
     expect(classifyPaths([file], 'pr').hasRegressions).toBe(false);
   });
 
-  it.each(['utilities-src/src/audioFourier.worker.ts', 'utilities-src/src/transformCore.ts', 'utilities-src/src/stressTestController.ts', 'utilities-src/vm-src/proxy-worker/index.js', 'pages/utilities/index.html', 'assets/utilities/image-transform/face.png', 'js/utilities-shell.js', 'css/utilities.css'])('includes all utility release coverage for %s', (file) => {
+  it.each(['utilities-src/src/audioFourier.worker.ts', 'utilities-src/src/transformCore.ts', 'utilities-src/src/stressTestController.ts', 'utilities-src/vm-src/proxy-worker/index.js', 'pages/utilities/index.html', 'assets/utilities/image-transform/lightning.webp', 'js/utilities-shell.js', 'css/utilities.css'])('includes all utility release coverage for %s', (file) => {
     expect(classifyPaths([file]).groups).toEqual(['navigation', 'utilities', 'artifact', 'cache']);
     expect(classifyPaths([file], 'pr').lanes).toEqual(['navigation', 'utilities-shell', 'utilities-workloads', 'utilities-games', 'packaged-routes', SWEEP]);
   });

@@ -23,9 +23,9 @@ The transform computation happens in four stages:
 
 ### 1. Decoding
 
-Both source and target images are decoded into `ImageBitmap`, then drawn onto `OffscreenCanvas` at the preset's `maxDimension`. Images are scaled to fit within the max dimension while preserving aspect ratio, then centered with transparent padding. The pixel data is extracted as `Uint8ClampedArray` RGBA.
+The target sets the aspect ratio. The longest edge is capped at 448 pixels, with no upscaling of smaller targets. The source fills that frame with a centered crop. The previews show the same framing before Generate. Swap uses the original inputs and recalculates the crop in the opposite direction.
 
-Key constant: `MAX_IMAGE_FILE_BYTES = 20 * 1024 * 1024` (20 MB file size limit).
+Raster uploads normally transfer directly to the worker. For SVGs and files that the bitmap decoder rejects, the browser renders the image preview into a bounded canvas and sends the pixels to the same worker. SVGs with only a viewBox get a viewport from the draw destination. The preview, print and transform all composite transparent areas onto white. Uploads stay local and the file limit is 20 MiB apiece.
 
 ### 2. Analysis
 
@@ -52,25 +52,14 @@ Key constant: `MAX_IMAGE_FILE_BYTES = 20 * 1024 * 1024` (20 MB file size limit).
 
 ### 3. Ranking and Assignment
 
-The core matching algorithm (`transformCore.ts`) assigns each target pixel to exactly one source pixel:
+The matcher in `transformCore.ts` uses every source pixel exactly once. For grayscale sources, it sorts both images by brightness and pairs the darkest pixels first, working up to the lightest. A seeded shuffle distributes equal-brightness ties across flat areas to avoid stripes. The target supplies the shape, while the source supplies the available shades.
 
-1. **Bucket index construction**: Source pixels are grouped by quantized color into buckets. Each bucket contains color groups (exact RGB matches within the quantized bucket). Groups are sorted by donor usefulness.
+For color sources the matcher uses RGB distance and local detail.
 
-2. **Target processing order**: Target pixels are sorted by `targetPriorityByIndex` (descending) — high-need, high-contrast positions are filled first.
-
-3. **Shell search**: For each target pixel, the algorithm searches for candidate source donors:
-   - Start with the exact quantized color bucket (radius 0)
-   - Expand outward in shells (radius 1, 2, ...) through neighboring quantized color buckets
-   - For each candidate, compute a weighted RGB distance score with penalties:
-     ```
-     distance = weightedRgbDistance(source, target)
-               + (1 - donorUsefulness) * targetNeed * 50000
-               + donorNearWhite * targetNeed * 34000
-               + donorUsefulness * targetFlatBright * 14000
-     ```
-   - Shortlist the top candidates per target
-
-4. **Assignment merge**: Candidates are merged into a final bijective assignment. Each source pixel can only be used once. When a source pixel is consumed, the next-best donor from the same color group is used.
+1. Group identical RGB donors, order the groups by Morton code (interleaved RGB bits) and sort donors within each group by usefulness. A binary tree stores bounds for RGB, usefulness and near-white values in each subtree.
+2. Process targets in descending priority, breaking ties by pixel index. Each selection consumes exactly one donor. Only the path from its group to the root needs updating.
+3. For images with at least 4,096 pixels or at most 128 occupied source buckets, prefer the nearest occupied shell in quantized RGB space. Smaller, varied palettes consider all shells. The search skips a subtree when even its best possible score would lose. This replaces sorted bucket lists for every target color with storage proportional to the number of pixels and color groups.
+4. Within a shell, minimize weighted RGB distance plus penalties for less useful donors and mismatches with white areas. The existing tie order keeps assignments deterministic.
 
 **Weighted RGB distance** (`transformIntelligence.ts`): A CIE76-like perceptual metric that weights red/blue channels based on the mean red value:
 ```
@@ -79,31 +68,17 @@ distance = ((512 + redMean) * deltaR^2) / 256 + 4 * deltaG^2 + ((767 - redMean) 
 
 ### 4. Render Plan
 
-`buildTransformRenderPlan()` in `transformRenderPlan.ts` computes the final pixel colors and tint strengths:
+After assignment, `buildTransformRenderPlan()` makes a small correction to each donor.
 
-- **Tint strength** per target pixel determines how much the assigned source pixel's color is blended toward the true target color:
-  ```
-  tint = distanceNormalized * 0.48
-        + donorDeficit * targetNeed * 0.78
-        + whiteMismatch * 0.72
-  ```
-  where `donorDeficit = 1 - usefulness` and `whiteMismatch = sourceNearWhite * (1 - targetNearWhite)`.
+1. Limit the target's RGB range (largest channel minus smallest) to the donor's range by moving its channels toward the target luma. Black, white and gray donors stay neutral even when the target is saturated.
+2. Leave a match alone if the largest channel difference is at most six levels. Increase the blend linearly over the next 48 levels. The maximum varies from 12% to 16% with target need, giving edges slightly more contrast.
+3. Reduce the blend further if any channel would change by more than 32 levels out of 255. Store the final RGB and blend weight for playback. The correction flag marks weights above 8%.
 
-- Multipliers reduce tint for good matches:
-  - `EXACT_MATCH_TINT_MULTIPLIER = 0.12` (distance < 0.025, deficit < 0.22)
-  - `CLOSE_MATCH_TINT_MULTIPLIER = 0.45` (distance < 0.08, not near-white)
-  - `FLAT_BRIGHT_TINT_MULTIPLIER = 0.42` (target is near-white with low need)
-
-- **Final pixels** are computed by mixing source and target colors using the tint strength.
-- **Cheated target pixels** flag which target positions received a tint > 0.08 (i.e., needed color correction).
+The mean blend weights for presets 1, 2 and 3 are 7.9%, 8.1% and 10.8%. These are averages across all pixels, including exact matches. Large palette differences remain visible in the result.
 
 ## Control panel and playback
 
-The source and target frames share the sidebar height left after settings and presets.
-Settings stay anchored at the bottom. At very short desktop heights (560px and below),
-the two inputs sit side by side. Each image fills its own frame's width and remains square and vertically centered.
-A shorter frame crops vertically without changing image scale; switching to the
-side-by-side layout reduces image size to match the narrower frame. Labels and Choose controls remain visible and unclipped.
+Presets 1, 2 and 3 use the same buttons at every size. Preset 1 is selected on entry. The source and target previews follow the working crop. Short windows place them side by side, and narrow full-site views move them above the output. Before Generate, a black and violet halftone print illustrates the selected photos. It samples the loaded previews locally without running the matcher or downloading a cache.
 
 After generation, playback starts automatically and advances `#transformTimeline`.
 The native range uses 0–1000 to select animation phase, with a percentage readout.
@@ -135,54 +110,77 @@ regardless of the order in which frames were visited.
 The animation (`transformAnimation.ts`) interpolates each source pixel from its original position to its assigned target position:
 
 - **Easing**: `easeInOutCubic` for position interpolation
-- **Tint phase**: `smoothstep(phase, 0.28, 0.96)` — color blending starts at 28% through the animation and completes at 96%
+- **Color correction** starts at 28% and interpolates linearly from the source color to the corrected final color over the remaining 72% of playback.
 - **Draw priority**: When multiple pixels land on the same screen position during transit, a priority system determines which renders on top:
   - Stationary pixels (source == target) get priority 4
   - Pixels with shorter travel distance get higher priority
   - Higher tint strength slightly increases priority
   - Source index provides stable tie-breaking
 
-Each frame, all pixels are rendered at their interpolated positions with their interpolated colors. The animation runs at 60fps for `animationDurationMs` milliseconds (preset-dependent).
+The renderer computes each pixel's collision priority once and reuses a single ImageData during playback. It aims for 60 frames per second over 3.2 seconds at 1×. The matcher runs in a CPU worker. Every assignment affects the available choices for the next pixel, so a parallel GPU implementation would need a different conflict-resolution strategy. Canvas 2D playback already sustained about 60 frames per second locally in Chromium on these three pairs.
 
-## Presets
+## Automatic detail and built-in pairs
 
-Three presets defined in `presets.ts`:
+Image Transform uses one working profile with a 448px longest edge and five bits per RGB channel for bucket selection. The full eight-bit channels still contribute to scoring. The internal `balanced` ID keeps the cache and worker protocol stable. Fast and Detailed remain available for internal comparison. Fourier's Analysis selector is independent.
 
-| Preset | maxDimension | quantizationBits | animationDurationMs | animationParticleBudget |
-|--------|-------------|-----------------|---------------------|------------------------|
-| Fast   | 256         | 4               | 2400                | 1100                   |
-| Balanced | 384       | 5               | 3200                | 1800                   |
-| Detailed | 512       | 6               | 4000                | 2600                   |
+| Demo key | Source | Target | Working size |
+| --- | --- | --- | --- |
+| photo-340-5822 | squirrel.webp | lightning.webp | 403 × 448 |
+| photo-610-keef | falls.webp | keef.jpeg | 410 × 448 |
+| photo-474-lucki | lighthouse.webp | lucki.jpeg | 437 × 448 |
 
-- **maxDimension**: Both images are scaled to fit within this square. Higher = more detail but slower.
-- **quantizationBits**: Number of bits per color channel for bucketing. 4 bits = 16 levels/channel (4096 buckets), 6 bits = 64 levels/channel (262144 buckets). More bits = finer color matching but slower search.
-- **animationDurationMs**: Total animation length.
-- **animationParticleBudget**: Used for rendering optimizations.
+The new photos were supplied by the site owner. The squirrel's soft background makes the lightning edges stand out. The waterfall trades dark foliage and vertical highlights for larger color blocks. The lighthouse starts with a broad blue sky and a narrow silhouette. The final frames retain colors from the source by design.
 
-## Built-in Demos and Caching
+![Three rows showing the squirrel, falls and lighthouse pairs at 0%, 50% and 100%](./screenshots/image-transform-pairs.jpg)
 
-Three demo pairs are preconfigured in `uiState.ts`:
+### Rebuilding
 
-| Demo key | Source | Target |
-|----------|--------|--------|
-| pattern-face | pattern.png | face.png |
-| source-target | pattern.png | lucki.jpeg |
-| face-pattern | pattern.png | keef.jpeg |
+The four metadata-free WebPs total 445,170 bytes. Ordinary builds use the committed derivatives. To reframe them, put `a7rii_340.jpg`, `IMG_5822.JPG`, `a7rii_610_crop.jpg` and `a7rii_474.jpg` together outside the repository. The script reads the existing Keef and Lucki target dimensions, keeps the squirrel's feet and centers the two waterfalls. It leaves the originals alone.
 
-Precomputed transform data is stored as base64-encoded JSON files in `src/data/precomputed-transforms/`. The `transformCache.ts` module handles:
-- Serializing worker results (assignment, final pixels, tint strengths) to base64
-- Hydrating precomputed data back into ArrayBuffer form
-- In-memory caching of computed transforms via `Map<string, CachedBuiltInTransform>`
-- Cache key format: `${presetId}\u001f${sourceUrl}\u001f${targetUrl}`
+```sh
+node scripts/prepare-transform-photos.mjs /path/to/originals
+npm run utilities:cache:build
+npm run utilities:build
+npm run build:deploy
+STATIC_ROOT="$PWD/dist" REQUIRE_DEPLOY_ARTIFACT=1 node scripts/transform-preparation-check.js
+```
 
-When a demo pair is selected and generated, the system first checks the cache. If a precomputed transform exists for that preset/demo combination, it loads instantly. Otherwise it computes and caches the result.
+For a focused rebuild use `TRANSFORM_CACHE_DEMOS=photo-340-5822 npm run utilities:cache:build`. The generator resolves real paths inside `assets/utilities/image-transform`, rejects unknown filters, stages the complete selection and rolls back earlier replacements if publication fails. It leaves unrelated entries alone. Regenerate after changing a photo, the profile, the matcher or the render plan. Offline timings are zeroed so repeated generation produces identical bytes.
+
+### Loading and validation
+
+Generate tries memory first and then the selected pair's file. The prepared path reuses decoded previews when available. A cache key includes the profile and the ordered source and target URLs. A reverse pair, upload or failed cache uses live matching. The optional cache has an eight-second deadline. Changing inputs, cancelling or leaving the tool invalidates pending work.
+
+Version 2 stores seven bytes per target pixel before base64 encoding. Three bytes hold the source index and three hold exact final RGB. The remaining byte stores the tint used for collision priority, rounded to 1/255. This precision change can affect overlapping pixels during motion. Opacity and the correction flag are reconstructed. Hydration checks the key, version, dimensions, record count, checksum and one-to-one mapping. The instrument shows **Cached** on hits and worker time on live generation.
+
+The three cache files total 5,228,850 bytes. Generate requests only the selected pair’s file.
+
+### Measurements
+
+Median of three local Node 26.13.1 runs per pair on the same Sharp-decoded derivatives at 448px and five bits. The core timings cover analysis, ranking and assignment. Browser decoding, transfer and animation are separate. All three assignment buffers matched the previous matcher byte for byte.
+
+| Pair | Previous core | New core | Cache bytes | Gzip estimate |
+| --- | ---: | ---: | ---: | ---: |
+| Squirrel → Lightning | 1,781 ms | 740 ms | 1,685,810 | 1,161 KB |
+| Falls → Keef | 2,497 ms | 652 ms | 1,715,068 | 1,192 KB |
+| Lighthouse → Lucki | 855 ms | 416 ms | 1,827,972 | 1,127 KB |
+
+Packaged browser results from a local static server with a fresh page per pair and previews decoded before Generate. Bytes include both images and the uncompressed cache response. These timings exclude public network latency.
+
+| Pair | Total response bytes | Chromium | WebKit |
+| --- | ---: | ---: | ---: |
+| Squirrel → Lightning | 1,866,962 | 38 ms | 43 ms |
+| Falls → Keef | 2,129,710 | 39 ms | 39 ms |
+| Lighthouse → Lucki | 2,015,203 | 30 ms | 46 ms |
+
+Run `BROWSER=chromium node scripts/transform-photos-check.js` against the built site with the same environment variables above. The check also accepts `firefox` and `webkit`. It reports first Generate to ready after preview decode, response sizes including previews, and reverse-worker time. Screenshots go to `output/playwright/transform-photos/<browser>/`.
 
 ## File Reference
 
 | File | Purpose |
 |------|---------|
 | `main.ts` | `UtilitiesApp` class — UI controller, file handling, demo loading, animation loop |
-| `transformCore.ts` | Core matching pipeline: bucket construction, shell search, assignment merge |
+| `transformCore.ts` | RGB search tree, ranking and donor assignment |
 | `transformIntelligence.ts` | Image analysis: contrast, near-white, usefulness, need, weighted RGB distance |
 | `transformAnimation.ts` | Animation state creation and per-frame pixel rendering |
 | `transformRenderPlan.ts` | Final pixel computation, tint strength calculation |
@@ -190,18 +188,9 @@ When a demo pair is selected and generated, the system first checks the cache. I
 | `transform.worker.ts` | Web Worker entry — bitmap decoding, pipeline orchestration |
 | `workerRuntime.ts` | Shared worker request handler with bitmap preparation and cancellation |
 | `workerTypes.ts` | Worker message type definitions |
-| `presets.ts` | Fast/Balanced/Detailed preset definitions |
+| `presets.ts` | Working profile and internal comparison profiles |
 | `uiState.ts` | Demo pair definitions, state types, playback button logic |
 | `types.ts` | Shared type definitions (TransformPreset, PreparedImageData, TransformMetadata, etc.) |
 | `builtInTransformAssets.ts` | Precomputed transform asset imports |
 | `math.ts` | `clamp()` and other math utilities |
 | `bufferUtils.ts` | ArrayBuffer slicing and conversion helpers |
-
-## Performance Considerations
-
-- Images above the preset's maxDimension are scaled down, reducing pixel count quadratically
-- Quantization reduces the color search space: 4-bit = ~4K buckets, 6-bit = ~262K buckets
-- The shell search starts at radius 0 and expands outward, so most target pixels find matches quickly
-- Donor groups are pre-sorted by usefulness, so the best donor is always checked first
-- Worker cancellation uses a request ID counter — new requests invalidate in-flight computations
-- `prefers-reduced-motion` is respected: animation is skipped, final result shown directly

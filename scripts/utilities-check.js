@@ -106,6 +106,14 @@ async function waitForStatusMatch(page, pattern, timeout = 15000, label = patter
   }
 }
 
+async function waitForLiveTransform(page, label) {
+  await waitForStatusMatch(page, 'Preparing|Analyzing|Assigning|Animating', 7000, `${label} started`);
+  // Live matching runs in the worker before playback starts. Check each phase
+  // independently so a slow match cannot consume the playback deadline.
+  await page.waitForSelector('#transformTimeline:enabled', { timeout: 30000 });
+  await waitForStatusMatch(page, 'Animation complete|Reduced motion', 15000, `${label} playback completed`);
+}
+
 async function waitForProgressFill(page, minimumPercent, timeout = 15000, label = `${minimumPercent}%`) {
   try {
     await page.waitForFunction((threshold) => {
@@ -781,7 +789,7 @@ async function assertControlPanelGeometry(page, utilityId, label) {
   const state = await page.evaluate(id => {
     const requiredByTool = {
       'image-transform': [
-        '#sourceDropzone', '#targetDropzone', '#transformSwapBtn', '#transformPreset',
+        '#sourceDropzone', '#targetDropzone', '#transformSwapBtn',
         '#transformGenerateBtn', '[data-demo-key]', '#transformPlayBtn', '#transformResetBtn',
         '#transformSpeedDownBtn', '#transformSpeedValue', '#transformSpeedUpBtn', '#transformBackgroundBtn',
         '#transformStatusChip', '#transformProgressText', '#transformProgressMeta',
@@ -854,8 +862,6 @@ async function assertControlPanelGeometry(page, utilityId, label) {
       return /^(auto|scroll)$/.test(style.overflowX) || /^(auto|scroll)$/.test(style.overflowY);
     }).map(element => ({ name: identify(element), scrollWidth: element.scrollWidth, clientWidth: element.clientWidth, scrollHeight: element.scrollHeight, clientHeight: element.clientHeight }));
     const escapedElements = visibleElements.filter(element => {
-      // These two centered square images are intentionally cropped by their checked frames.
-      if (element.matches('#transformSourcePreview, #transformTargetPreview')) return false;
       const rect = box(element);
       return rect.width > 0 && rect.height > 0 && (rect.left < -1 || rect.top < -1 || rect.right > innerWidth + 1 || rect.bottom > innerHeight + 1);
     }).map(element => ({ name: identify(element), rect: box(element) }));
@@ -916,7 +922,8 @@ async function assertImageSidebarSizes(page) {
   const originalViewport = page.viewportSize();
   const measurements = [];
   try {
-    for (const height of [1100, 900, 600, 500]) {
+    await readImagePreviews(page);
+    for (const height of [1100, 900, 686, 600, 500]) {
       await page.setViewportSize({ width: 1440, height });
       await page.evaluate(async () => {
         await document.fonts.ready;
@@ -933,19 +940,21 @@ async function assertImageSidebarSizes(page) {
         return {
           height: innerHeight,
           rail: rect(rail),
+          presets: rect(rail.querySelector('.transform-pairs')),
           controls: rect(controls),
           bottomPadding: Number.parseFloat(getComputedStyle(rail).paddingBottom),
           previews: ['source', 'target'].map(kind => {
             const frame = document.getElementById(`${kind}DropzonePreview`);
             const image = frame.querySelector('img');
-            return { kind, frame: rect(frame), contentWidth: frame.clientWidth, image: rect(image), overflow: getComputedStyle(frame).overflow };
+            const choose = document.querySelector(`#${kind}Dropzone .dropzone-label`);
+            return { kind, frame: rect(frame), image: rect(image), choose: rect(choose) };
           })
         };
       }));
     }
     const reference = measurements[0];
     for (const measurement of measurements) {
-      if (measurement.height > 560) {
+      if (measurement.height > 685) {
         assert(measurement.previews[0].frame.bottom <= measurement.previews[1].frame.top + 1, `[sidebar:${measurement.height}] source and target preview frames should form vertical rows.`);
       } else {
         assert(Math.abs(measurement.previews[0].frame.top - measurement.previews[1].frame.top) <= 1 && measurement.previews[0].frame.right <= measurement.previews[1].frame.left + 1, `[sidebar:${measurement.height}] very short windows should place previews side by side without overlap.`);
@@ -953,15 +962,14 @@ async function assertImageSidebarSizes(page) {
       assert(measurement.previews[1].frame.bottom <= measurement.controls.top + 1, `[sidebar:${measurement.height}] image controls should follow both preview rows.`);
       assert(Math.abs(measurement.rail.bottom - measurement.bottomPadding - measurement.controls.bottom) <= 4, `[sidebar:${measurement.height}] controls should stay anchored at the bottom of the sidebar.`);
       for (const preview of measurement.previews) {
-        const baseline = reference.previews.find(item => item.kind === preview.kind);
         assert(preview.frame.width > 0 && preview.frame.height > 48, `[sidebar:${measurement.height}] ${preview.kind} frame must retain more than 48px of height: ${JSON.stringify(preview.frame)}`);
-        assert(Math.abs(preview.image.width - preview.contentWidth) <= 1, `[sidebar:${measurement.height}] ${preview.kind} square should fill its own preview width.`);
-        assert(/hidden|clip/.test(preview.overflow), `[sidebar:${measurement.height}] ${preview.kind} frame should clip its square image.`);
-        assert(Math.abs(preview.image.width - preview.image.height) <= 1, `[sidebar:${measurement.height}] ${preview.kind} image should stay square.`);
-        if (Math.abs(preview.contentWidth - baseline.contentWidth) <= 1) {
-          assert(Math.abs(preview.image.width - baseline.image.width) <= 1 && Math.abs(preview.image.height - baseline.image.height) <= 1, `[sidebar:${measurement.height}] ${preview.kind} image scale should stay stable while its frame width is unchanged.`);
-        }
-        assert(Math.abs((preview.image.left + preview.image.right) - (preview.frame.left + preview.frame.right)) <= 2 && Math.abs((preview.image.top + preview.image.bottom) - (preview.frame.top + preview.frame.bottom - 24)) <= 2, `[sidebar:${measurement.height}] ${preview.kind} image should stay centered above its frame's 24px Choose strip.`);
+        const { image, frame, choose } = preview;
+        const ratio = 403 / 448;
+        assert(choose.width > 0 && choose.height > 0 && measurement.presets.bottom <= choose.top + 1 && choose.bottom <= frame.top + 1,
+          `[sidebar:${measurement.height}] ${preview.kind} upload action should sit between the presets and its photo.`);
+        assert(Math.abs(image.width - ratio * image.height) <= 2 &&
+          ['left', 'right', 'top', 'bottom'].every(edge => Math.abs(image[edge] - frame[edge]) <= 1),
+          `[sidebar:${measurement.height}] ${preview.kind} frame should hug the portrait preview: ${JSON.stringify(preview)}`);
       }
     }
     const shortest = measurements[measurements.length - 1];
@@ -1047,6 +1055,29 @@ async function assertImageTimeline(page, { reducedMotion = false } = {}) {
   }
 }
 
+async function checkPlaybackSpeedChange(page, buttonId, expectedSpeed) {
+  await page.waitForFunction(() => Number(document.getElementById('transformTimeline').value) > 150);
+  // Sample at the click and on the first changed frame. Encoding the canvas
+  // or waiting for Playwright between samples counts normal playback as a jump.
+  const before = await page.evaluate(id => {
+    const value = Number(document.getElementById('transformTimeline').value);
+    document.getElementById(id).click();
+    return value;
+  }, buttonId);
+  const nextFrame = await page.waitForFunction(previous => {
+    const value = Number(document.getElementById('transformTimeline').value);
+    return value !== previous && { value };
+  }, before, { timeout: 3000 });
+  const { value: after } = await nextFrame.jsonValue();
+  await nextFrame.dispose();
+  assert(
+    after >= before - 4 && after <= before + 40,
+    `Changing speed to ${expectedSpeed} should keep the current phase (was ${before}, now ${after}).`
+  );
+  assert(await page.textContent('#transformSpeedValue') === expectedSpeed, `Playback speed should be ${expectedSpeed}.`);
+  await waitForStatusMatch(page, 'Animating', 3000, 'speed change keeps playback running');
+}
+
 async function assertImageSpeedAndBackground(page) {
   const speedState = () =>
     page.evaluate(() => ({
@@ -1079,43 +1110,18 @@ async function assertImageSpeedAndBackground(page) {
   await seekImageTimeline(page, 0);
   await page.click('#transformPlayBtn');
   await waitForStatusMatch(page, 'Animating', 5000, 'half-speed playback starts');
-  await page.waitForFunction(() => Number(document.getElementById('transformTimeline').value) > 150);
-  const beforeSpeedChange = await readTimelineState(page);
-  await page.click('#transformSpeedUpBtn');
-  assert((await speedState()).value === '1.00x', 'Speed changes should apply while the animation is playing.');
-  await waitForStatusMatch(page, 'Animating', 3000, 'speed change keeps playback running');
-  await page.waitForFunction(
-    value => Number(document.getElementById('transformTimeline').value) !== value,
-    beforeSpeedChange.value,
-    { timeout: 3000 }
-  );
-  const afterSpeedUp = await readTimelineState(page);
-  assert(
-    afterSpeedUp.value >= beforeSpeedChange.value - 4 && afterSpeedUp.value <= beforeSpeedChange.value + 40,
-    `Speeding up mid-playback should keep the current phase (was ${beforeSpeedChange.value}, now ${afterSpeedUp.value}).`
-  );
+  await checkPlaybackSpeedChange(page, 'transformSpeedUpBtn', '1.00x');
   await waitForStatusMatch(page, 'Animation complete', 20000, 'speed-adjusted playback completes');
   assert((await readTimelineState(page)).value === 1000, 'Speed-adjusted playback should finish at the timeline end.');
 
   await seekImageTimeline(page, 0);
   await page.click('#transformPlayBtn');
   await waitForStatusMatch(page, 'Animating', 5000, 'slow-down playback starts');
-  await page.waitForFunction(() => Number(document.getElementById('transformTimeline').value) > 150);
-  const beforeSpeedDown = await readTimelineState(page);
-  await page.click('#transformSpeedDownBtn');
-  assert((await speedState()).value === '0.50x', 'Speeding down should apply while the animation is playing.');
-  await page.waitForFunction(
-    value => Number(document.getElementById('transformTimeline').value) !== value,
-    beforeSpeedDown.value,
-    { timeout: 3000 }
-  );
-  const afterSpeedDown = await readTimelineState(page);
-  assert(
-    afterSpeedDown.value >= beforeSpeedDown.value - 4 && afterSpeedDown.value <= beforeSpeedDown.value + 40,
-    `Slowing down mid-playback should keep the current phase (was ${beforeSpeedDown.value}, now ${afterSpeedDown.value}).`
-  );
+  await checkPlaybackSpeedChange(page, 'transformSpeedDownBtn', '0.50x');
   await waitForStatusMatch(page, 'Animation complete', 30000, 'slowed playback completes');
   assert((await readTimelineState(page)).value === 1000, 'Slowed playback should finish at the timeline end.');
+  await page.click('#transformSpeedUpBtn');
+  assert((await speedState()).value === '1.00x', 'Restore normal speed before testing new transforms.');
 
   const stageState = () =>
     page.evaluate(() => ({
@@ -1193,13 +1199,14 @@ async function readImagePreviews(page) {
     const image = document.getElementById(id);
     return image instanceof HTMLImageElement && !image.hidden && image.complete && image.naturalWidth > 0;
   }));
-  return page.evaluate(() => ['transformSourcePreview', 'transformTargetPreview'].map(id => {
+  return page.evaluate(() => Promise.all(['transformSourcePreview', 'transformTargetPreview'].map(async id => {
     const image = document.getElementById(id);
+    await image.decode();
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 16;
-    canvas.getContext('2d').drawImage(image, 0, 0, 16, 16);
-    return { source: image.src, pixels: canvas.toDataURL() };
-  }));
+    canvas.getContext('2d', { willReadFrequently: true }).drawImage(image, 0, 0, 16, 16);
+    return { source: image.currentSrc, pixels: canvas.toDataURL() };
+  })));
 }
 
 async function readCanvasPixels(page, id, maxDimension = null) {
@@ -1667,7 +1674,7 @@ async function main() {
     const precomputedTransformRequests = [];
     page.on('request', (request) => {
       if (
-        /(?:pattern-face|source-target|face-pattern)-balanced(?:-[\w-]+)?\.json/.test(request.url())
+        /-balanced(?:-[\w-]+)?\.json/.test(request.url())
       ) {
         precomputedTransformRequests.push(request.url());
       }
@@ -1710,7 +1717,8 @@ async function main() {
     assert(initialTransformState.playLabel === 'Play', 'Playback control should clearly label Play before generation.');
     assert(initialTransformState.playAria === 'Play animation', 'Primary playback control should expose Play before generation.');
     assert(initialTransformState.replayButtonExists === false, 'Dedicated replay button should not be rendered.');
-    assert(initialTransformState.activeDemo === 'pattern-face', 'Pattern → Face should be selected by default.');
+    assert(await page.locator('#transformPreset').count() === 0, 'Image detail should be automatic.');
+    assert(initialTransformState.activeDemo === 'photo-340-5822', 'Squirrel → Lightning should be selected by default.');
     assert(initialTransformState.generateDisabled === false, 'Generate should be available when the built-in pair is preselected.');
     assert(initialTransformState.hasResult !== 'true', 'Image Transform should not report a result before generation.');
     assert(initialTransformState.supportPanelsDisplay === 'none', 'Image Transform source/reference panels should stay hidden before generation.');
@@ -1726,7 +1734,7 @@ async function main() {
     });
 
     const initialPreviews = await readImagePreviews(page);
-    await page.click('[data-demo-key="source-target"]');
+    await page.click('[data-demo-key="photo-610-keef"]');
     await page.waitForTimeout(300);
 
     const selectedPreviews = await readImagePreviews(page);
@@ -1748,10 +1756,10 @@ async function main() {
       'Selecting a built-in demo chip should update the ready state without auto-generating.'
     );
     assert(afterDemoSelection.outputSize === '—', 'Selecting a built-in demo chip should not auto-fill transform metrics.');
-    assert(afterDemoSelection.activeDemo === 'source-target', 'Demo chip selection should update the active built-in pair.');
+    assert(afterDemoSelection.activeDemo === 'photo-610-keef', 'Demo chip selection should update the active built-in pair.');
     assert(precomputedTransformRequests.length === 0, 'Selecting a built-in demo chip should not fetch precomputed data.');
 
-    await page.click('[data-demo-key="pattern-face"]');
+    await page.click('[data-demo-key="photo-340-5822"]');
     await page.click('#transformGenerateBtn');
     await waitForStatusMatch(page, 'Loading precomputed|Preparing|Analyzing|Assigning|Animating', 7000);
     await assertTimelineAutoplay(page);
@@ -1778,6 +1786,7 @@ async function main() {
     assert(afterDemo.pixels && afterDemo.pixels !== '—', 'Built-in demo pixel count missing after generate.');
     assert(afterDemo.playLabel === 'Replay', 'Playback control should label Replay after the built-in animation runs.');
     assert(afterDemo.playAria === 'Replay animation', 'Primary playback control should expose Replay after the built-in animation runs.');
+    assert(await page.textContent('#transformDuration') === 'Cached', 'Shipped demo timing should indicate a cache hit.');
     assert(afterDemo.hasResult === 'true', 'Image Transform should report a result after generation.');
     assert(afterDemo.supportPanelsDisplay === 'none', 'Image Transform compatibility support panels should stay hidden in the compact redesign.');
     assert(precomputedTransformRequests.length > 0, 'Built-in demo generation should fetch a shipped precomputed transform asset.');
@@ -1877,15 +1886,18 @@ async function main() {
     const beforeSwapPreviews = await readImagePreviews(page);
     await page.click('#transformSwapBtn');
     const swappedPreviews = await readImagePreviews(page);
-    assert(swappedPreviews[0].pixels === beforeSwapPreviews[1].pixels && swappedPreviews[1].pixels === beforeSwapPreviews[0].pixels, 'Swap should exchange both visible image thumbnails.');
-    await waitForStatusMatch(page, 'Preparing|Analyzing|Assigning|Animating', 7000);
-    await waitForStatusMatch(page, 'Transform ready|Animation complete|Reduced motion', 30000);
+    // The decoded URLs must switch exactly. Resampling a photo to 16px can
+    // give slightly different bytes across decodes, so check for visible change.
+    for (const [index, preview] of swappedPreviews.entries()) {
+      assert(preview.source === beforeSwapPreviews[1 - index].source, `Swap loaded the wrong photo in slot ${index}.`);
+      assert(preview.pixels !== beforeSwapPreviews[index].pixels, `Swap left the old thumbnail in slot ${index}.`);
+    }
+    await waitForLiveTransform(page, 'swapped pair');
 
     await page.setInputFiles('#transformSourceInput', sourcePath);
     await page.setInputFiles('#transformTargetInput', targetPath);
     await page.click('#transformGenerateBtn');
-    await waitForStatusMatch(page, 'Preparing|Analyzing|Assigning|Animating', 7000);
-    await waitForStatusMatch(page, 'Transform ready|Animation complete|Reduced motion', 30000);
+    await waitForLiveTransform(page, 'uploaded pair');
 
     const uploadedState = await page.evaluate(() => ({
       status: (() => {
@@ -1929,13 +1941,12 @@ async function main() {
     assert(/preview the selected source image/i.test(staleState.sourceMeta || ''), 'Selecting a new source should replace the stale source metadata.');
     assert(staleState.resultMeta === '', 'Selecting a new source should keep result helper copy hidden in the minimal layout.');
 
-    await page.selectOption('#transformPreset', 'fast');
     await page.setInputFiles('#transformSourceInput', whiteHeavySourcePath);
     await page.setInputFiles('#transformTargetInput', whiteHeavyTargetPath);
     await page.click('#transformGenerateBtn');
-    await waitForStatusMatch(page, 'Preparing|Analyzing|Assigning|Animating', 7000);
-    await waitForStatusMatch(page, 'Transform ready|Animation complete|Reduced motion', 30000);
+    await waitForLiveTransform(page, 'white-heavy pair');
 
+    assert(/^\d+ ms$/.test(await page.textContent('#transformDuration')), 'Fresh uploads should show measured compute time.');
     const whiteHeavySourcePixels = await readCanvasPixels(page, 'transformSourceCanvas');
     const whiteHeavyTargetPixels = await readCanvasPixels(page, 'transformTargetCanvas');
     const whiteHeavyResultPixels = await readCanvasPixels(page, 'transformResultCanvas');
@@ -1964,7 +1975,17 @@ async function main() {
 
     const invalidPath = await createInvalidImageFile();
     await page.setInputFiles('#transformSourceInput', invalidPath);
-    await page.click('#transformGenerateBtn');
+    async function assertRejectedImage() {
+      const cleared = await page.evaluate(() => {
+        const get = id => document.getElementById(id);
+        return get('transformGenerateBtn').disabled && get('transformSwapBtn').disabled &&
+          get('transformPlayBtn').disabled && get('transformTimeline').disabled &&
+          get('transformTimeline').value === '0' && get('utilitiesApp').dataset.transformHasResult === 'false' &&
+          get('transformOutputSize').textContent === '—' && get('transformStatusChip').textContent === 'Error';
+      });
+      assert(cleared, 'A rejected image must immediately clear the result and disable processing and playback.');
+    }
+    await assertRejectedImage();
     await waitForStatusMatch(page, 'could not|unable|failed', 15000);
 
     const errorState = await page.evaluate(() => ({
@@ -1984,7 +2005,17 @@ async function main() {
 
     assert(errorState.chip === 'Error', 'Invalid upload should set the error state.');
     assert(errorState.text && /unable|failed|could not/i.test(errorState.text), 'Invalid upload should surface a readable error.');
-    await page.click('[data-demo-key="pattern-face"]');
+    await page.click('[data-demo-key="photo-340-5822"]');
+    await page.click('#transformGenerateBtn');
+    await page.waitForSelector('#transformTimeline:enabled');
+    assert(await page.textContent('#transformDuration') === 'Cached', 'Repeated demo timing should indicate a cache hit.');
+    await page.evaluate(() => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File([new Uint8Array(20 * 1024 * 1024 + 1)], 'oversized.png', { type: 'image/png' }));
+      document.querySelector('#targetDropzone').dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true }));
+    });
+    await assertRejectedImage();
+    await page.click('[data-demo-key="photo-340-5822"]');
     await readImagePreviews(page);
     await page.click('#transformResetBtn');
     const resetTimeline = await readTimelineState(page);
@@ -2209,7 +2240,7 @@ async function main() {
       let cacheDelivered;
       const cacheDelivery = new Promise(resolve => { cacheDelivered = resolve; });
       try {
-        await navigationPage.route('**/pattern-face-balanced*.json', async route => {
+        await navigationPage.route('**/photo-340-5822-balanced*.json', async route => {
           const response = await route.fetch();
           cacheRequested();
           await cacheRelease;

@@ -14,6 +14,11 @@ function quantizeColorKey(red: number, green: number, blue: number, shift: numbe
   return ((red >> shift) << 16) | ((green >> shift) << 8) | (blue >> shift);
 }
 
+// Integer approximation of BT.601 luma on 8-bit RGB.
+export function luma(red: number, green: number, blue: number) {
+  return (77 * red + 150 * green + 29 * blue + 128) >> 8;
+}
+
 function channelDistance(left: number, right: number) {
   return Math.abs(left - right) / 255;
 }
@@ -237,14 +242,18 @@ export function weightedRgbDistanceFromChannels(
   rightBlue: number
 ) {
   const redMean = (leftRed + rightRed) >> 1;
-  const deltaRed = leftRed - rightRed;
-  const deltaGreen = leftGreen - rightGreen;
-  const deltaBlue = leftBlue - rightBlue;
+  return weightedRgbDistanceBound(leftRed - rightRed, leftGreen - rightGreen, leftBlue - rightBlue, redMean, redMean);
+}
 
+// The red weight increases with mean red, while the blue weight decreases.
+// Equal endpoints give the exact distance for one color.
+export function weightedRgbDistanceBound(
+  deltaRed: number, deltaGreen: number, deltaBlue: number, minRedMean: number, maxRedMean: number
+) {
   return (
-    (((512 + redMean) * deltaRed * deltaRed) >> 8) +
+    (((512 + minRedMean) * deltaRed * deltaRed) >> 8) +
     4 * deltaGreen * deltaGreen +
-    (((767 - redMean) * deltaBlue * deltaBlue) >> 8)
+    (((767 - maxRedMean) * deltaBlue * deltaBlue) >> 8)
   );
 }
 

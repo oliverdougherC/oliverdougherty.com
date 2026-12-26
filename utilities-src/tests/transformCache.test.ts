@@ -77,13 +77,15 @@ function createRenderPlan(): TransformRenderPlan {
   };
 }
 
+const cacheKey = 'balanced\u001fsource\u001ftarget';
+
 describe('transform cache', () => {
   it('builds cache keys only for built-in demo selections', () => {
-    const source = createDemoSelection('Pattern', '../../assets/utilities/image-transform/pattern.png');
-    const target = createDemoSelection('Face', '../../assets/utilities/image-transform/face.png');
+    const source = createDemoSelection('Squirrel', '../../assets/utilities/image-transform/squirrel.webp');
+    const target = createDemoSelection('Lightning', '../../assets/utilities/image-transform/lightning.webp');
 
     expect(buildBuiltInTransformCacheKey(source, target, 'fast')).toBe(
-      'fast\u001f../../assets/utilities/image-transform/pattern.png\u001f../../assets/utilities/image-transform/face.png'
+      'fast\u001f../../assets/utilities/image-transform/squirrel.webp\u001f../../assets/utilities/image-transform/lightning.webp'
     );
     expect(
       buildBuiltInTransformCacheKey(
@@ -114,13 +116,32 @@ describe('transform cache', () => {
   });
 
   it('serializes and hydrates precomputed built-in transforms', () => {
-    const serialized = serializePrecomputedBuiltInTransform(createCachedMessage(), createRenderPlan());
-    const hydrated = hydratePrecomputedBuiltInTransform(serialized);
+    const serialized = serializePrecomputedBuiltInTransform(createCachedMessage(), createRenderPlan(), cacheKey);
+    const hydrated = hydratePrecomputedBuiltInTransform(serialized, cacheKey);
 
     expect(new Uint32Array(hydrated.assignment)[0]).toBe(0);
     expect(new Uint8ClampedArray(hydrated.finalPixels)[0]).toBe(7);
     expect(new Float32Array(hydrated.tintStrengthByTarget)[0]).toBeCloseTo(0.75);
     expect(new Uint8Array(hydrated.cheatedTargetPixels)[0]).toBe(1);
     expect(hydrated.metadata.presetId).toBe('balanced');
+  });
+
+  it('rejects wrong cache identities, dimensions, payload lengths and invalid donors', () => {
+    const data = serializePrecomputedBuiltInTransform(createCachedMessage(), createRenderPlan(), cacheKey);
+    expect(() => hydratePrecomputedBuiltInTransform(data, cacheKey + '-other')).toThrow();
+    const damaged = Buffer.from(data.assignment, 'base64');
+    damaged[3] ^= 1;
+    expect(() => hydratePrecomputedBuiltInTransform({
+      ...data, assignment: damaged.toString('base64')
+    }, cacheKey)).toThrow('Corrupt demo cache');
+    for (const invalid of [
+      { ...data, version: 1 as const },
+      { ...data, metadata: { ...data.metadata, pixelCount: 2 } },
+      { ...data, metadata: { ...data.metadata, quantizationBits: 4 } },
+      { ...data, assignment: data.assignment.slice(0, -4) },
+      { ...data, assignment: Buffer.from([5, 0, 0, 7, 8, 9, 255]).toString('base64') }
+    ]) {
+      expect(() => hydratePrecomputedBuiltInTransform(invalid as typeof data, cacheKey)).toThrow();
+    }
   });
 });

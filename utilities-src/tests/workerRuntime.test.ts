@@ -4,12 +4,14 @@ import type { WorkerResponse } from '@utilities/workerTypes';
 describe('worker runtime', () => {
   it('emits progress and success for prepared-image requests', async () => {
     const messages: WorkerResponse[] = [];
+    let transferred = 0;
     const handler = createWorkerRequestHandler({
       prepareBitmaps: async () => {
         throw new Error('Bitmap path should not be used in this test.');
       },
-      postMessage(message) {
-        messages.push(message);
+      postMessage(message, transfer) {
+        if (message.type === 'success') transferred = transfer?.length ?? 0;
+        messages.push(structuredClone(message, { transfer }));
       }
     });
 
@@ -44,7 +46,10 @@ describe('worker runtime', () => {
 
     expect(messages.some((message) => message.type === 'progress')).toBe(true);
     const success = messages.find((message) => message.type === 'success');
-    expect(success).toBeDefined();
+    expect(transferred).toBe(6);
+    expect(success?.renderPlan.finalPixels).toEqual(pixels);
+    expect(success?.renderPlan.tintStrengthByTarget).toHaveLength(4);
+    expect(success?.renderPlan.cheatedTargetPixels).toHaveLength(4);
     expect(success && success.type === 'success' ? success.metadata.pixelCount : 0).toBe(4);
     expect(success && success.type === 'success' ? success.metadata.matcherStrategy : 'parallel-experimental').toBe('single-optimized');
     expect(success && success.type === 'success' ? success.metadata.timingsMs.total : 0).toBeGreaterThanOrEqual(0);

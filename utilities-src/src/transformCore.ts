@@ -1,7 +1,8 @@
 import {
   analyzeTransformImages,
+  luma,
   weightedRgbDistance,
-  weightedRgbDistanceFromChannels,
+  weightedRgbDistanceBound,
   type TransformImageAnalysis
 } from './transformIntelligence';
 import type {
@@ -46,69 +47,12 @@ export interface TransformHooks {
   isCancelled?: () => boolean;
 }
 
-export interface BucketState {
+export interface MatchingSearchContext {
   sourcePacked: Uint32Array;
   targetPacked: Uint32Array;
-  bucketEntryIndexByKey: Map<number, number>;
-  bucketKeys: Uint32Array;
-  bucketRed: Uint8Array;
-  bucketGreen: Uint8Array;
-  bucketBlue: Uint8Array;
-  bucketFirstSourceByBucket: Int32Array;
-  bucketNextSourceBySource: Int32Array;
-  bucketFirstGroupByBucket: Int32Array;
-  bucketNextGroupByGroup: Int32Array;
-  bucketGroupOffsetByBucket: Int32Array;
-  bucketGroupCountByBucket: Int32Array;
-  bucketGroupIndices: Int32Array;
-  bucketRemainingGroupCount: Int32Array;
-  shift: number;
-  bucketCount: number;
-}
-
-export interface GroupState {
-  groupRgbValues: Uint32Array;
-  groupRed: Uint8Array;
-  groupGreen: Uint8Array;
-  groupBlue: Uint8Array;
-  groupNearWhiteByGroup: Float32Array;
-  groupMinDonorByGroup: Int32Array;
-  groupMaxDonorByGroup: Int32Array;
-  groupRemainingCount: Int32Array;
-  donorGroupBySource: Int32Array;
-  donorBucketEntryBySource: Int32Array;
-  donorNextByUsefulness: Int32Array;
-  donorPrevByUsefulness: Int32Array;
-  usefulnessBySource: Float32Array;
-}
-
-export interface TargetState {
-  targetRed: Uint8Array;
-  targetGreen: Uint8Array;
-  targetBlue: Uint8Array;
-  targetBucketRed: Uint8Array;
-  targetBucketGreen: Uint8Array;
-  targetBucketBlue: Uint8Array;
-  targetBucketKeyByIndex: Int32Array;
-  targetUsefulnessCoefficient: Float32Array;
-  targetNearWhiteCoefficient: Float32Array;
-  targetPreferMaxUsefulness: Uint8Array;
-  bucketSearchOrderByTargetBucketKey: Map<number, BucketSearchOrder>;
-}
-
-export interface MatchingSearchContext extends BucketState, GroupState, TargetState {
   analysis?: TransformImageAnalysis;
-}
-
-interface FreeListState {
-  head: number;
-  nextFree: Int32Array;
-  prevFree: Int32Array;
-}
-
-interface BucketSearchOrder {
-  bucketIndices: Int32Array;
-  shellDistances: Uint8Array;
+  shift: number;
+  donors: DonorTree;
 }
 
 interface PackedMatchComputation {
@@ -121,8 +65,10 @@ const PROGRESS_REPORT_INTERVAL = 256;
 const SCORE_USEFULNESS_NEED = 50_000;
 const SCORE_NEAR_WHITE_NEED = 34_000;
 const SCORE_USEFULNESS_FLAT_BRIGHT = 14_000;
-const OCCUPIED_BUCKET_SCAN_MIN_PIXELS = 4_096;
-const INSERTION_SORT_DONOR_LIMIT = 32;
+// The largest RGB score is below 10 × 255², and the usefulness/white
+// adjustments add at most 48,000 or subtract 50,000. One shell always
+// outranks any score difference within this range.
+const SHELL_WEIGHT = 1_000_000;
 
 function nowMs() {
   return performance.now();
@@ -168,228 +114,20 @@ function bucketKey(rgb: number, shift: number) {
   return (red << 16) | (green << 8) | blue;
 }
 
-interface SourceDonorIndex {
-  shift: number;
-  bucketCount: number;
-  bucketEntryIndexByKey: Map<number, number>;
-  bucketKeys: Uint32Array;
-  bucketFirstSourceByBucket: Int32Array;
-  bucketNextSourceBySource: Int32Array;
-  bucketFirstGroupByBucket: Int32Array;
-  bucketNextGroupByGroup: Int32Array;
-  bucketGroupOffsetByBucket: Int32Array;
-  bucketGroupCountByBucket: Int32Array;
-  bucketGroupIndices: Int32Array;
-  bucketRemainingGroupCount: Int32Array;
-  groupRgbValues: Uint32Array;
-  groupNearWhiteByGroup: Float32Array;
-  groupMinDonorByGroup: Int32Array;
-  groupMaxDonorByGroup: Int32Array;
-  groupRemainingCount: Int32Array;
-  donorGroupBySource: Int32Array;
-  donorBucketEntryBySource: Int32Array;
-  donorNextByUsefulness: Int32Array;
-  donorPrevByUsefulness: Int32Array;
-  usefulnessBySource: Float32Array;
-}
-
-function buildSourceDonorIndex(
-  sourcePacked: Uint32Array,
-  quantizationBits: number,
-  analysis?: TransformImageAnalysis
-): SourceDonorIndex {
-  const shift = 8 - quantizationBits;
-  const bucketCount = 1 << quantizationBits;
-  const bucketEntryIndexByKey = new Map<number, number>();
-  const bucketKeys: number[] = [];
-  const bucketFirstSourceByBucket: number[] = [];
-  const bucketLastSourceByBucket: number[] = [];
-  const bucketFirstGroupByBucket: number[] = [];
-  const bucketLastGroupByBucket: number[] = [];
-  const bucketRemainingGroupCount: number[] = [];
-  const bucketNextSourceBySource = new Int32Array(sourcePacked.length);
-  const bucketNextGroupByGroup: number[] = [];
-  const groupIndexByRgb = new Map<number, number>();
-  const groupRgbValues: number[] = [];
-  const groupFirstDonorByGroup: number[] = [];
-  const groupLastDonorByGroup: number[] = [];
-  const groupBucketEntryByGroup: number[] = [];
-  const groupRemainingCountValues: number[] = [];
-  const donorGroupBySource = new Int32Array(sourcePacked.length);
-  const donorBucketEntryBySource = new Int32Array(sourcePacked.length);
-  const donorPrevByUsefulness = new Int32Array(sourcePacked.length);
-  const donorNextByUsefulness = new Int32Array(sourcePacked.length);
-  bucketNextSourceBySource.fill(-1);
-  donorGroupBySource.fill(-1);
-  donorBucketEntryBySource.fill(-1);
-  donorPrevByUsefulness.fill(-1);
-  donorNextByUsefulness.fill(-1);
-
-  const usefulnessBySource = analysis?.sourceUsefulnessByIndex
-    ? Float32Array.from(analysis.sourceUsefulnessByIndex)
-    : new Float32Array(sourcePacked.length).fill(0.5);
-  const nearWhiteBySource = analysis?.sourceNearWhiteByIndex
-    ? analysis.sourceNearWhiteByIndex
-    : new Float32Array(sourcePacked.length);
-
-  for (let sourceIndex = 0; sourceIndex < sourcePacked.length; sourceIndex += 1) {
-    const rgb = sourcePacked[sourceIndex];
-    const quantizedBucketKey = bucketKey(rgb, shift);
-    let bucketEntry = bucketEntryIndexByKey.get(quantizedBucketKey);
-    if (bucketEntry === undefined) {
-      bucketEntry = bucketKeys.length;
-      bucketEntryIndexByKey.set(quantizedBucketKey, bucketEntry);
-      bucketKeys.push(quantizedBucketKey);
-      bucketFirstSourceByBucket.push(-1);
-      bucketLastSourceByBucket.push(-1);
-      bucketFirstGroupByBucket.push(-1);
-      bucketLastGroupByBucket.push(-1);
-      bucketRemainingGroupCount.push(0);
-    }
-
-    const previousBucketTail = bucketLastSourceByBucket[bucketEntry];
-    if (previousBucketTail === -1) {
-      bucketFirstSourceByBucket[bucketEntry] = sourceIndex;
-    } else {
-      bucketNextSourceBySource[previousBucketTail] = sourceIndex;
-    }
-    bucketLastSourceByBucket[bucketEntry] = sourceIndex;
-
-    let groupIndex = groupIndexByRgb.get(rgb);
-    if (groupIndex === undefined) {
-      groupIndex = groupRgbValues.length;
-      groupIndexByRgb.set(rgb, groupIndex);
-      groupRgbValues.push(rgb);
-      groupFirstDonorByGroup.push(sourceIndex);
-      groupLastDonorByGroup.push(sourceIndex);
-      groupBucketEntryByGroup.push(bucketEntry);
-      groupRemainingCountValues.push(1);
-      bucketNextGroupByGroup.push(-1);
-
-      const previousGroupTail = bucketLastGroupByBucket[bucketEntry];
-      if (previousGroupTail === -1) {
-        bucketFirstGroupByBucket[bucketEntry] = groupIndex;
-      } else {
-        bucketNextGroupByGroup[previousGroupTail] = groupIndex;
-      }
-      bucketLastGroupByBucket[bucketEntry] = groupIndex;
-      bucketRemainingGroupCount[bucketEntry] += 1;
-    } else {
-      const previousGroupDonorTail = groupLastDonorByGroup[groupIndex];
-      donorNextByUsefulness[previousGroupDonorTail] = sourceIndex;
-      groupLastDonorByGroup[groupIndex] = sourceIndex;
-      groupRemainingCountValues[groupIndex] += 1;
-    }
-
-    donorGroupBySource[sourceIndex] = groupIndex;
-    donorBucketEntryBySource[sourceIndex] = bucketEntry;
-  }
-
-  const typedGroupRgbValues = Uint32Array.from(groupRgbValues);
-  const bucketGroupOffsetByBucket = new Int32Array(bucketKeys.length);
-  const bucketGroupCountByBucket = Int32Array.from(bucketRemainingGroupCount);
-  const bucketGroupIndices = new Int32Array(groupRgbValues.length);
-  const groupNearWhiteByGroup = new Float32Array(groupRgbValues.length);
-  const groupMinDonorByGroup = new Int32Array(groupRgbValues.length);
-  const groupMaxDonorByGroup = new Int32Array(groupRgbValues.length);
-  const groupRemainingCount = Int32Array.from(groupRemainingCountValues);
-  const donorSortScratch = new Int32Array(sourcePacked.length);
-
-  for (let bucketEntry = 1; bucketEntry < bucketGroupOffsetByBucket.length; bucketEntry += 1) {
-    bucketGroupOffsetByBucket[bucketEntry] =
-      bucketGroupOffsetByBucket[bucketEntry - 1] + bucketGroupCountByBucket[bucketEntry - 1];
-  }
-
-  const bucketGroupWriteOffsetByBucket = new Int32Array(bucketGroupOffsetByBucket);
-  for (let groupIndex = 0; groupIndex < groupRgbValues.length; groupIndex += 1) {
-    const bucketEntry = groupBucketEntryByGroup[groupIndex];
-    const writeOffset = bucketGroupWriteOffsetByBucket[bucketEntry];
-    bucketGroupIndices[writeOffset] = groupIndex;
-    bucketGroupWriteOffsetByBucket[bucketEntry] += 1;
-  }
-
-  for (let groupIndex = 0; groupIndex < groupRgbValues.length; groupIndex += 1) {
-    let donorCount = 0;
-    for (
-      let donorIndex = groupFirstDonorByGroup[groupIndex];
-      donorIndex !== -1;
-      donorIndex = donorNextByUsefulness[donorIndex]
-    ) {
-      donorSortScratch[donorCount] = donorIndex;
-      donorCount += 1;
-    }
-
-    const sortedDonors = donorSortScratch.subarray(0, donorCount);
-    sortDonorsByUsefulness(sortedDonors, usefulnessBySource);
-
-    groupNearWhiteByGroup[groupIndex] = nearWhiteBySource[sortedDonors[0]] ?? 0;
-    groupMinDonorByGroup[groupIndex] = sortedDonors[0];
-    groupMaxDonorByGroup[groupIndex] = sortedDonors[donorCount - 1];
-
-    for (let donorOffset = 0; donorOffset < donorCount; donorOffset += 1) {
-      const donorIndex = sortedDonors[donorOffset];
-      donorPrevByUsefulness[donorIndex] =
-        donorOffset > 0 ? sortedDonors[donorOffset - 1] : -1;
-      donorNextByUsefulness[donorIndex] =
-        donorOffset + 1 < donorCount ? sortedDonors[donorOffset + 1] : -1;
-    }
-  }
-
-  return {
-    shift,
-    bucketCount,
-    bucketEntryIndexByKey,
-    bucketKeys: Uint32Array.from(bucketKeys),
-    bucketFirstSourceByBucket: Int32Array.from(bucketFirstSourceByBucket),
-    bucketNextSourceBySource,
-    bucketFirstGroupByBucket: Int32Array.from(bucketFirstGroupByBucket),
-    bucketNextGroupByGroup: Int32Array.from(bucketNextGroupByGroup),
-    bucketGroupOffsetByBucket,
-    bucketGroupCountByBucket,
-    bucketGroupIndices,
-    bucketRemainingGroupCount: Int32Array.from(bucketRemainingGroupCount),
-    groupRgbValues: typedGroupRgbValues,
-    groupNearWhiteByGroup,
-    groupMinDonorByGroup,
-    groupMaxDonorByGroup,
-    groupRemainingCount,
-    donorGroupBySource,
-    donorBucketEntryBySource,
-    donorNextByUsefulness,
-    donorPrevByUsefulness,
-    usefulnessBySource
-  };
-}
-
-function compareForDonorSort(
-  left: number,
-  right: number,
-  usefulnessBySource: Float32Array
-) {
-  const delta = usefulnessBySource[left] - usefulnessBySource[right];
-  return delta === 0 ? left - right : delta;
-}
-
-function sortDonorsByUsefulness(donors: Int32Array, usefulnessBySource: Float32Array) {
-  // Mutates the donor view in place. Tiny exact-color groups avoid native sort
-  // overhead; larger groups use the built-in typed-array comparator.
-  if (donors.length <= INSERTION_SORT_DONOR_LIMIT) {
-    for (let index = 1; index < donors.length; index += 1) {
-      const donor = donors[index];
-      let insertionIndex = index - 1;
-      while (
-        insertionIndex >= 0 &&
-        compareForDonorSort(donors[insertionIndex], donor, usefulnessBySource) > 0
-      ) {
-        donors[insertionIndex + 1] = donors[insertionIndex];
-        insertionIndex -= 1;
-      }
-      donors[insertionIndex + 1] = donor;
-    }
-    return;
-  }
-
-  donors.sort((left, right) => compareForDonorSort(left, right, usefulnessBySource));
+// Tie order for the original exhaustive search: walk outward then visit
+// red, green and blue faces of each shell, with ascending channel indices.
+function shellOrder(source: number, target: number, shift: number) {
+  const r = (source >>> 16) >> shift;
+  const g = ((source >>> 8) & 255) >> shift;
+  const b = (source & 255) >> shift;
+  const dr = Math.abs(r - ((target >>> 16) >> shift));
+  const dg = Math.abs(g - (((target >>> 8) & 255) >> shift));
+  const db = Math.abs(b - ((target & 255) >> shift));
+  const shell = Math.max(dr, dg, db);
+  const face = dr === shell ? (r << 16) | (g << 8) | b
+    : dg === shell ? (1 << 24) | (g << 16) | (r << 8) | b
+    : (2 << 24) | (b << 16) | (r << 8) | g;
+  return shell * 0x4000000 + face;
 }
 
 function validateMatchingInputs(sourcePacked: Uint32Array, targetPacked: Uint32Array, quantizationBits: number) {
@@ -403,70 +141,6 @@ function validateMatchingInputs(sourcePacked: Uint32Array, targetPacked: Uint32A
 
   if (quantizationBits < 4 || quantizationBits > 8) {
     throw new TransformError('Quantization bits must stay between 4 and 8.');
-  }
-}
-
-function forEachShellBucket(
-  centerRed: number,
-  centerGreen: number,
-  centerBlue: number,
-  radius: number,
-  bucketCount: number,
-  callback: (key: number) => void
-) {
-  const redMin = Math.max(0, centerRed - radius);
-  const redMax = Math.min(bucketCount - 1, centerRed + radius);
-  const greenMin = Math.max(0, centerGreen - radius);
-  const greenMax = Math.min(bucketCount - 1, centerGreen + radius);
-  const blueMin = Math.max(0, centerBlue - radius);
-  const blueMax = Math.min(bucketCount - 1, centerBlue + radius);
-
-  if (radius === 0) {
-    callback((centerRed << 16) | (centerGreen << 8) | centerBlue);
-    return;
-  }
-
-  const redFaces = [centerRed - radius, centerRed + radius].filter(
-    (red) => red >= 0 && red < bucketCount
-  );
-  const greenFaces = [centerGreen - radius, centerGreen + radius].filter(
-    (green) => green >= 0 && green < bucketCount
-  );
-  const blueFaces = [centerBlue - radius, centerBlue + radius].filter(
-    (blue) => blue >= 0 && blue < bucketCount
-  );
-
-  for (const red of redFaces) {
-    for (let green = greenMin; green <= greenMax; green += 1) {
-      for (let blue = blueMin; blue <= blueMax; blue += 1) {
-        callback((red << 16) | (green << 8) | blue);
-      }
-    }
-  }
-
-  for (const green of greenFaces) {
-    for (let red = redMin; red <= redMax; red += 1) {
-      if (Math.abs(red - centerRed) === radius) {
-        continue;
-      }
-      for (let blue = blueMin; blue <= blueMax; blue += 1) {
-        callback((red << 16) | (green << 8) | blue);
-      }
-    }
-  }
-
-  for (const blue of blueFaces) {
-    for (let red = redMin; red <= redMax; red += 1) {
-      if (Math.abs(red - centerRed) === radius) {
-        continue;
-      }
-      for (let green = greenMin; green <= greenMax; green += 1) {
-        if (Math.abs(green - centerGreen) === radius) {
-          continue;
-        }
-        callback((red << 16) | (green << 8) | blue);
-      }
-    }
   }
 }
 
@@ -487,6 +161,252 @@ function scoreCandidateDistance(context: MatchingSearchContext, sourceIndex: num
   return distance;
 }
 
+// Interleave the RGB bits so close colors are also close in the leaf array.
+function spreadChannel(value: number) {
+  let bits = value & 255;
+  bits = (bits | (bits << 8)) & 0x0f00f;
+  bits = (bits | (bits << 4)) & 0xc30c3;
+  return (bits | (bits << 2)) & 0x249249;
+}
+
+function mortonCode(rgb: number) {
+  return (spreadChannel(rgb >>> 16) << 2) | (spreadChannel(rgb >>> 8) << 1) | spreadChannel(rgb);
+}
+
+// The previous matcher sorted every occupied source bucket for each target
+// bucket and retained all those lists. This tree instead indexes live colors
+// once. Each leaf is one exact RGB group, with donors sorted by usefulness.
+// Internal bounds are refitted along just one path after consuming a donor.
+class DonorTree {
+  private readonly order: Uint32Array;
+  private readonly start: Uint32Array;
+  private readonly end: Uint32Array;
+  private readonly bucketOrder: Uint32Array;
+  private readonly groupOrder: Uint32Array;
+  private readonly useNearestShell: boolean;
+  private readonly leafBase: number;
+  private readonly minR: Int16Array;
+  private readonly minG: Int16Array;
+  private readonly minB: Int16Array;
+  private readonly maxR: Int16Array;
+  private readonly maxG: Int16Array;
+  private readonly maxB: Int16Array;
+  private readonly minUse: Float32Array;
+  private readonly maxUse: Float32Array;
+  private readonly minWhite: Float32Array;
+  private readonly stack: Int32Array;
+  private readonly deferred: Float64Array;
+  private bestLeaf = 0;
+  private bestShell = 0;
+  private bestScore = 0;
+  private red = 0;
+  private green = 0;
+  private blue = 0;
+  private useWeight = 0;
+  private whiteWeight = 0;
+  evaluated = 0;
+
+  constructor(
+    private readonly source: Uint32Array,
+    private readonly target: Uint32Array,
+    private readonly shift: number,
+    private readonly analysis?: TransformImageAnalysis
+  ) {
+    const bucketFirst = new Map<number, number>();
+    const codes = new Uint32Array(source.length);
+    const order = new Uint32Array(source.length);
+    this.order = order;
+    for (let i = 0; i < source.length; i++) {
+      const key = bucketKey(source[i], shift);
+      if (!bucketFirst.has(key)) bucketFirst.set(key, i);
+      order[i] = i;
+      codes[i] = mortonCode(source[i]);
+    }
+    // Preserve the matcher's shell policy. Small, varied palettes search
+    // across all shells. Large images and sparse palettes favor the closest one.
+    this.useNearestShell = source.length >= 4096 || bucketFirst.size <= 128;
+    const usefulness = analysis?.sourceUsefulnessByIndex;
+    order.sort((a, b) => codes[a] - codes[b] || (usefulness ? usefulness[a] - usefulness[b] : 0) || a - b);
+
+    let groupCount = 1;
+    for (let i = 1; i < order.length; i++) {
+      if (source[order[i - 1]] !== source[order[i]]) groupCount++;
+    }
+    const depth = Math.ceil(Math.log2(groupCount));
+    this.stack = new Int32Array(depth + 1);
+    this.deferred = new Float64Array(depth + 1);
+    this.leafBase = 2 ** depth;
+    const size = this.leafBase * 2;
+    this.start = new Uint32Array(groupCount);
+    this.end = new Uint32Array(groupCount);
+    this.bucketOrder = new Uint32Array(groupCount);
+    this.groupOrder = new Uint32Array(groupCount);
+    this.minR = new Int16Array(size).fill(256);
+    this.minG = new Int16Array(size).fill(256);
+    this.minB = new Int16Array(size).fill(256);
+    this.maxR = new Int16Array(size).fill(-1);
+    this.maxG = new Int16Array(size).fill(-1);
+    this.maxB = new Int16Array(size).fill(-1);
+    this.minUse = new Float32Array(size).fill(1);
+    this.maxUse = new Float32Array(size);
+    this.minWhite = new Float32Array(size).fill(1);
+    let offset = 0;
+    for (let group = 0; group < groupCount; group++) {
+      const node = this.leafBase + group;
+      const first = order[offset];
+      const rgb = source[first];
+      let earliest = first;
+      this.start[group] = offset++;
+      while (offset < order.length && source[order[offset]] === rgb) {
+        earliest = Math.min(earliest, order[offset++]);
+      }
+      this.end[group] = offset;
+      this.bucketOrder[group] = bucketFirst.get(bucketKey(rgb, shift))!;
+      this.groupOrder[group] = earliest;
+      this.minR[node] = this.maxR[node] = (rgb >> 16) & 255;
+      this.minG[node] = this.maxG[node] = (rgb >> 8) & 255;
+      this.minB[node] = this.maxB[node] = rgb & 255;
+      this.minUse[node] = usefulness?.[first] ?? 0.5;
+      this.maxUse[node] = usefulness?.[order[offset - 1]] ?? 0.5;
+      this.minWhite[node] = analysis?.sourceNearWhiteByIndex[first] ?? 0;
+    }
+    for (let node = this.leafBase - 1; node > 0; node--) this.refit(node);
+  }
+
+  private refit(node: number) {
+    const a = node * 2;
+    const b = a + 1;
+    this.minR[node] = Math.min(this.minR[a], this.minR[b]);
+    this.maxR[node] = Math.max(this.maxR[a], this.maxR[b]);
+    this.minG[node] = Math.min(this.minG[a], this.minG[b]);
+    this.maxG[node] = Math.max(this.maxG[a], this.maxG[b]);
+    this.minB[node] = Math.min(this.minB[a], this.minB[b]);
+    this.maxB[node] = Math.max(this.maxB[a], this.maxB[b]);
+    this.minUse[node] = Math.min(this.minUse[a], this.minUse[b]);
+    this.maxUse[node] = Math.max(this.maxUse[a], this.maxUse[b]);
+    this.minWhite[node] = Math.min(this.minWhite[a], this.minWhite[b]);
+  }
+
+  private comesFirst(group: number, best: number) {
+    if (this.useNearestShell) {
+      const delta = this.bucketOrder[group] - this.bucketOrder[best];
+      if (delta !== 0) return delta < 0;
+    } else {
+      const target = (this.red << 16) | (this.green << 8) | this.blue;
+      const delta = shellOrder(this.source[this.groupOrder[group]], target, this.shift)
+        - shellOrder(this.source[this.groupOrder[best]], target, this.shift);
+      if (delta !== 0) return delta < 0;
+    }
+    return this.groupOrder[group] < this.groupOrder[best];
+  }
+
+  // A node cannot contain a closer shell than the nearest point of its box.
+  // Bound the two red-mean terms separately and favor the best possible donor.
+  // At a leaf every bound is exact. Only strict losers may be discarded.
+  private visit(node: number) {
+    const minR = this.minR[node];
+    if (minR > 255) return Infinity;
+    const maxR = this.maxR[node];
+    const minG = this.minG[node];
+    const maxG = this.maxG[node];
+    const minB = this.minB[node];
+    const maxB = this.maxB[node];
+    const red = this.red;
+    const green = this.green;
+    const blue = this.blue;
+    const shift = this.shift;
+    const shell = this.useNearestShell ? Math.max(
+      0, (minR >> shift) - (red >> shift), (red >> shift) - (maxR >> shift),
+      (minG >> shift) - (green >> shift), (green >> shift) - (maxG >> shift),
+      (minB >> shift) - (blue >> shift), (blue >> shift) - (maxB >> shift)
+    ) : 0;
+    if (shell > this.bestShell) return Infinity;
+    const dr = Math.max(0, minR - red, red - maxR);
+    const dg = Math.max(0, minG - green, green - maxG);
+    const db = Math.max(0, minB - blue, blue - maxB);
+    const distance = weightedRgbDistanceBound(dr, dg, db, (minR + red) >> 1, (maxR + red) >> 1);
+    const score = distance + this.useWeight * (this.useWeight < 0 ? this.maxUse[node] : this.minUse[node])
+      + this.whiteWeight * this.minWhite[node];
+    if (node >= this.leafBase) this.evaluated++;
+    if (shell === this.bestShell && score > this.bestScore) return Infinity;
+    if (node >= this.leafBase) {
+      const group = node - this.leafBase;
+      const best = this.bestLeaf - this.leafBase;
+      if (shell < this.bestShell || score < this.bestScore || this.comesFirst(group, best)) {
+        this.bestLeaf = node;
+        this.bestShell = shell;
+        this.bestScore = score;
+      }
+      return Infinity;
+    }
+    // Keep shells disjoint. Exact candidate comparisons above use the original score.
+    return shell * SHELL_WEIGHT + score;
+  }
+
+  take(targetIndex: number) {
+    const rgb = this.target[targetIndex];
+    this.red = (rgb >> 16) & 255;
+    this.green = (rgb >> 8) & 255;
+    this.blue = rgb & 255;
+    const need = this.analysis?.targetNeedByIndex[targetIndex] ?? 0;
+    const flat = (this.analysis?.targetNearWhiteByIndex[targetIndex] ?? 0) * (1 - need);
+    this.useWeight = Math.fround(-need * SCORE_USEFULNESS_NEED + flat * SCORE_USEFULNESS_FLAT_BRIGHT);
+    this.whiteWeight = Math.fround(need * SCORE_NEAR_WHITE_NEED);
+    this.bestLeaf = 0;
+    this.bestShell = Infinity;
+    this.bestScore = Infinity;
+    this.search();
+    if (!this.bestLeaf) throw new TransformError('No unused pixels remained during matching.');
+    return this.consume(this.bestLeaf);
+  }
+
+  // Depth-first branch and bound. Keep one pending sibling per level and
+  // discard it as soon as a better leaf makes its bound unreachable.
+  private search() {
+    let count = 0;
+    let node = 1;
+    if (this.leafBase === 1) {
+      this.visit(node);
+      return;
+    }
+    while (true) {
+      const a = node * 2;
+      const b = a + 1;
+      const left = this.visit(a);
+      const right = this.visit(b);
+      if (left < Infinity || right < Infinity) {
+        if (left < Infinity && right < Infinity) {
+          this.stack[count] = left <= right ? b : a;
+          this.deferred[count++] = Math.max(left, right);
+        }
+        node = left <= right ? a : b;
+        continue;
+      }
+      const cutoff = this.bestShell * SHELL_WEIGHT + this.bestScore;
+      while (count > 0 && this.deferred[count - 1] > cutoff) count--;
+      if (!count) break;
+      node = this.stack[--count];
+    }
+  }
+
+  private consume(node: number) {
+    const group = node - this.leafBase;
+    const offset = this.useWeight < 0 ? --this.end[group] : this.start[group]++;
+    if (this.start[group] === this.end[group]) {
+      this.minR[node] = this.minG[node] = this.minB[node] = 256;
+      this.maxR[node] = this.maxG[node] = this.maxB[node] = -1;
+      this.minUse[node] = this.minWhite[node] = 1;
+      this.maxUse[node] = 0;
+    } else if (this.analysis) {
+      const use = this.analysis.sourceUsefulnessByIndex;
+      this.minUse[node] = use[this.order[this.start[group]]];
+      this.maxUse[node] = use[this.order[this.end[group] - 1]];
+    }
+    for (node >>= 1; node > 0; node >>= 1) this.refit(node);
+    return this.order[offset];
+  }
+}
+
 export function createMatchingSearchContext(
   sourcePacked: Uint32Array,
   targetPacked: Uint32Array,
@@ -494,458 +414,84 @@ export function createMatchingSearchContext(
   analysis?: TransformImageAnalysis
 ): MatchingSearchContext {
   validateMatchingInputs(sourcePacked, targetPacked, quantizationBits);
-  const sourceDonorIndex = buildSourceDonorIndex(sourcePacked, quantizationBits, analysis);
-  const bucketRed = new Uint8Array(sourceDonorIndex.bucketKeys.length);
-  const bucketGreen = new Uint8Array(sourceDonorIndex.bucketKeys.length);
-  const bucketBlue = new Uint8Array(sourceDonorIndex.bucketKeys.length);
-  const groupRed = new Uint8Array(sourceDonorIndex.groupRgbValues.length);
-  const groupGreen = new Uint8Array(sourceDonorIndex.groupRgbValues.length);
-  const groupBlue = new Uint8Array(sourceDonorIndex.groupRgbValues.length);
-  const targetRed = new Uint8Array(targetPacked.length);
-  const targetGreen = new Uint8Array(targetPacked.length);
-  const targetBlue = new Uint8Array(targetPacked.length);
-  const targetBucketRed = new Uint8Array(targetPacked.length);
-  const targetBucketGreen = new Uint8Array(targetPacked.length);
-  const targetBucketBlue = new Uint8Array(targetPacked.length);
-  const targetBucketKeyByIndex = new Int32Array(targetPacked.length);
-  const targetUsefulnessCoefficient = new Float32Array(targetPacked.length);
-  const targetNearWhiteCoefficient = new Float32Array(targetPacked.length);
-  const targetPreferMaxUsefulness = new Uint8Array(targetPacked.length);
-
-  for (let bucketIndex = 0; bucketIndex < sourceDonorIndex.bucketKeys.length; bucketIndex += 1) {
-    const key = sourceDonorIndex.bucketKeys[bucketIndex];
-    bucketRed[bucketIndex] = (key >> 16) & 0xff;
-    bucketGreen[bucketIndex] = (key >> 8) & 0xff;
-    bucketBlue[bucketIndex] = key & 0xff;
-  }
-
-  for (let groupIndex = 0; groupIndex < sourceDonorIndex.groupRgbValues.length; groupIndex += 1) {
-    const rgb = sourceDonorIndex.groupRgbValues[groupIndex];
-    groupRed[groupIndex] = (rgb >> 16) & 0xff;
-    groupGreen[groupIndex] = (rgb >> 8) & 0xff;
-    groupBlue[groupIndex] = rgb & 0xff;
-  }
-
-  for (let targetIndex = 0; targetIndex < targetPacked.length; targetIndex += 1) {
-    const rgb = targetPacked[targetIndex];
-    const red = (rgb >> 16) & 0xff;
-    const green = (rgb >> 8) & 0xff;
-    const blue = rgb & 0xff;
-    const targetNeed = analysis?.targetNeedByIndex[targetIndex] ?? 0;
-    const targetFlatBright = (analysis?.targetNearWhiteByIndex[targetIndex] ?? 0) * (1 - targetNeed);
-
-    targetRed[targetIndex] = red;
-    targetGreen[targetIndex] = green;
-    targetBlue[targetIndex] = blue;
-    targetBucketRed[targetIndex] = red >> sourceDonorIndex.shift;
-    targetBucketGreen[targetIndex] = green >> sourceDonorIndex.shift;
-    targetBucketBlue[targetIndex] = blue >> sourceDonorIndex.shift;
-    targetBucketKeyByIndex[targetIndex] =
-      (targetBucketRed[targetIndex] << 16) |
-      (targetBucketGreen[targetIndex] << 8) |
-      targetBucketBlue[targetIndex];
-    targetUsefulnessCoefficient[targetIndex] = -targetNeed * SCORE_USEFULNESS_NEED + targetFlatBright * SCORE_USEFULNESS_FLAT_BRIGHT;
-    targetNearWhiteCoefficient[targetIndex] = targetNeed * SCORE_NEAR_WHITE_NEED;
-    targetPreferMaxUsefulness[targetIndex] = targetUsefulnessCoefficient[targetIndex] < 0 ? 1 : 0;
-  }
-
-  return {
-    sourcePacked,
-    targetPacked,
-    bucketEntryIndexByKey: sourceDonorIndex.bucketEntryIndexByKey,
-    bucketKeys: sourceDonorIndex.bucketKeys,
-    bucketRed,
-    bucketGreen,
-    bucketBlue,
-    bucketFirstSourceByBucket: sourceDonorIndex.bucketFirstSourceByBucket,
-    bucketNextSourceBySource: sourceDonorIndex.bucketNextSourceBySource,
-    bucketFirstGroupByBucket: sourceDonorIndex.bucketFirstGroupByBucket,
-    bucketNextGroupByGroup: sourceDonorIndex.bucketNextGroupByGroup,
-    bucketGroupOffsetByBucket: sourceDonorIndex.bucketGroupOffsetByBucket,
-    bucketGroupCountByBucket: sourceDonorIndex.bucketGroupCountByBucket,
-    bucketGroupIndices: sourceDonorIndex.bucketGroupIndices,
-    bucketRemainingGroupCount: sourceDonorIndex.bucketRemainingGroupCount,
-    shift: sourceDonorIndex.shift,
-    bucketCount: sourceDonorIndex.bucketCount,
-    groupRgbValues: sourceDonorIndex.groupRgbValues,
-    groupRed,
-    groupGreen,
-    groupBlue,
-    groupNearWhiteByGroup: sourceDonorIndex.groupNearWhiteByGroup,
-    groupMinDonorByGroup: sourceDonorIndex.groupMinDonorByGroup,
-    groupMaxDonorByGroup: sourceDonorIndex.groupMaxDonorByGroup,
-    groupRemainingCount: sourceDonorIndex.groupRemainingCount,
-    donorGroupBySource: sourceDonorIndex.donorGroupBySource,
-    donorBucketEntryBySource: sourceDonorIndex.donorBucketEntryBySource,
-    donorNextByUsefulness: sourceDonorIndex.donorNextByUsefulness,
-    donorPrevByUsefulness: sourceDonorIndex.donorPrevByUsefulness,
-    usefulnessBySource: sourceDonorIndex.usefulnessBySource,
-    targetRed,
-    targetGreen,
-    targetBlue,
-    targetBucketRed,
-    targetBucketGreen,
-    targetBucketBlue,
-    targetBucketKeyByIndex,
-    targetUsefulnessCoefficient,
-    targetNearWhiteCoefficient,
-    targetPreferMaxUsefulness,
-    bucketSearchOrderByTargetBucketKey: new Map<number, BucketSearchOrder>(),
-    analysis
-  };
+  const shift = 8 - quantizationBits;
+  return { sourcePacked, targetPacked, shift, analysis, donors: new DonorTree(sourcePacked, targetPacked, shift, analysis) };
 }
 
 export function resolveTargetOrder(targetLength: number, analysis?: TransformImageAnalysis) {
-  const order = Array.from({ length: targetLength }, (_value, index) => index);
-  if (!analysis) {
-    return Uint32Array.from(order);
+  const order = new Uint32Array(targetLength);
+  for (let index = 0; index < targetLength; index++) order[index] = index;
+  if (analysis) {
+    const priority = analysis.targetPriorityByIndex;
+    order.sort((left, right) => priority[right] - priority[left] || left - right);
   }
-
-  order.sort((left, right) => {
-    const delta = analysis.targetPriorityByIndex[right] - analysis.targetPriorityByIndex[left];
-    return delta === 0 ? left - right : delta;
-  });
-
-  return Uint32Array.from(order);
+  return order;
 }
 
-export function findBestAvailableSourceIndex(
-  context: MatchingSearchContext,
-  targetIndex: number,
-  used: Uint8Array
-) {
-  const targetRgb = context.targetPacked[targetIndex];
-  const centerRed = ((targetRgb >> 16) & 0xff) >> context.shift;
-  const centerGreen = ((targetRgb >> 8) & 0xff) >> context.shift;
-  const centerBlue = (targetRgb & 0xff) >> context.shift;
-
+export function findBestAvailableSourceIndex(context: MatchingSearchContext, targetIndex: number, used: Uint8Array) {
   let bestIndex = -1;
-  let bestDistance = Number.POSITIVE_INFINITY;
-
-  for (let radius = 0; radius < context.bucketCount; radius += 1) {
-    forEachShellBucket(centerRed, centerGreen, centerBlue, radius, context.bucketCount, (key) => {
-      const bucketIndex = context.bucketEntryIndexByKey.get(key);
-      if (bucketIndex === undefined) {
-        return;
-      }
-
-      for (
-        let sourceIndex = context.bucketFirstSourceByBucket[bucketIndex];
-        sourceIndex !== -1;
-        sourceIndex = context.bucketNextSourceBySource[sourceIndex]
-      ) {
-        if (used[sourceIndex]) {
-          continue;
-        }
-
-        const distance = scoreCandidateDistance(context, sourceIndex, targetIndex);
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          bestIndex = sourceIndex;
-        }
-      }
-    });
+  let bestDistance = Infinity;
+  for (let sourceIndex = 0; sourceIndex < context.sourcePacked.length; sourceIndex++) {
+    if (used[sourceIndex]) continue;
+    const distance = scoreCandidateDistance(context, sourceIndex, targetIndex);
+    const { sourcePacked, targetPacked, shift } = context;
+    if (distance < bestDistance || (distance === bestDistance &&
+      shellOrder(sourcePacked[sourceIndex], targetPacked[targetIndex], shift) <
+      shellOrder(sourcePacked[bestIndex], targetPacked[targetIndex], shift))) {
+      bestDistance = distance;
+      bestIndex = sourceIndex;
+    }
   }
-
   return bestIndex;
 }
 
-interface GroupedSearchResult {
-  sourceIndex: number;
-  evaluatedCandidateCount: number;
-  evaluatedGroupCount: number;
-}
-
-function shouldUseOccupiedBucketScan(context: MatchingSearchContext) {
-  const searchSpaceSize = context.bucketCount * context.bucketCount * context.bucketCount;
-  return (
-    context.sourcePacked.length >= OCCUPIED_BUCKET_SCAN_MIN_PIXELS ||
-    (context.bucketKeys.length <= 128 && context.bucketKeys.length * 4 <= searchSpaceSize)
-  );
-}
-
-function getBucketSearchOrder(
-  context: MatchingSearchContext,
-  targetBucketKey: number,
-  centerRed: number,
-  centerGreen: number,
-  centerBlue: number
-) {
-  const cached = context.bucketSearchOrderByTargetBucketKey.get(targetBucketKey);
-  if (cached) {
-    return cached;
+// Counting sort by brightness. Shuffle ties deterministically so broad, flat
+// target colors spread the available grays across the region instead of banding.
+function brightnessOrder(pixels: Uint32Array) {
+  const order = new Uint32Array(pixels.length);
+  const levels = new Uint8Array(pixels.length);
+  const offsets = new Uint32Array(256);
+  for (let i = 0; i < pixels.length; i++) {
+    const rgb = pixels[i];
+    levels[i] = luma(rgb >> 16, (rgb >> 8) & 255, rgb & 255);
+    offsets[levels[i]]++;
   }
-
-  const order = Array.from({ length: context.bucketKeys.length }, (_value, bucketIndex) => {
-    const shellDistance = Math.max(
-      Math.abs(context.bucketRed[bucketIndex] - centerRed),
-      Math.abs(context.bucketGreen[bucketIndex] - centerGreen),
-      Math.abs(context.bucketBlue[bucketIndex] - centerBlue)
-    );
-
-    return {
-      bucketIndex,
-      shellDistance
-    };
-  });
-
-  order.sort((left, right) =>
-    left.shellDistance === right.shellDistance
-      ? left.bucketIndex - right.bucketIndex
-      : left.shellDistance - right.shellDistance
-  );
-
-  const bucketSearchOrder: BucketSearchOrder = {
-    bucketIndices: Int32Array.from(order, (entry) => entry.bucketIndex),
-    shellDistances: Uint8Array.from(order, (entry) => entry.shellDistance)
-  };
-  context.bucketSearchOrderByTargetBucketKey.set(targetBucketKey, bucketSearchOrder);
-  return bucketSearchOrder;
-}
-
-function findBestGroupedSourceIndex(
-  context: MatchingSearchContext,
-  targetIndex: number
-): GroupedSearchResult {
-  const centerRed = context.targetBucketRed[targetIndex];
-  const centerGreen = context.targetBucketGreen[targetIndex];
-  const centerBlue = context.targetBucketBlue[targetIndex];
-  const targetBucketKey = context.targetBucketKeyByIndex[targetIndex];
-  const usefulnessCoefficient = context.targetUsefulnessCoefficient[targetIndex];
-  const nearWhiteCoefficient = context.targetNearWhiteCoefficient[targetIndex];
-  const preferMaxUsefulness = context.targetPreferMaxUsefulness[targetIndex] === 1;
-  const targetRed = context.targetRed[targetIndex];
-  const targetGreen = context.targetGreen[targetIndex];
-  const targetBlue = context.targetBlue[targetIndex];
-
-  let bestIndex = -1;
-  let bestDistance = Number.POSITIVE_INFINITY;
-  let evaluatedGroupCount = 0;
-  let evaluatedCandidateCount = 0;
-  if (shouldUseOccupiedBucketScan(context)) {
-    const bucketSearchOrder = getBucketSearchOrder(
-      context,
-      targetBucketKey,
-      centerRed,
-      centerGreen,
-      centerBlue
-    );
-    let nearestShellDistance = -1;
-
-    for (
-      let orderedBucketIndex = 0;
-      orderedBucketIndex < bucketSearchOrder.bucketIndices.length;
-      orderedBucketIndex += 1
-    ) {
-      const bucketIndex = bucketSearchOrder.bucketIndices[orderedBucketIndex];
-      if (context.bucketRemainingGroupCount[bucketIndex] <= 0) {
-        continue;
-      }
-
-      const shellDistance = bucketSearchOrder.shellDistances[orderedBucketIndex];
-      if (nearestShellDistance === -1) {
-        nearestShellDistance = shellDistance;
-      } else if (shellDistance !== nearestShellDistance) {
-        break;
-      }
-
-      const groupEnd =
-        context.bucketGroupOffsetByBucket[bucketIndex] + context.bucketGroupCountByBucket[bucketIndex];
-      for (
-        let groupOffset = context.bucketGroupOffsetByBucket[bucketIndex];
-        groupOffset < groupEnd;
-        groupOffset += 1
-      ) {
-        const groupIndex = context.bucketGroupIndices[groupOffset];
-        if (context.groupRemainingCount[groupIndex] <= 0) {
-          continue;
-        }
-
-        const sourceIndex = preferMaxUsefulness
-          ? context.groupMaxDonorByGroup[groupIndex]
-          : context.groupMinDonorByGroup[groupIndex];
-        if (sourceIndex < 0) {
-          continue;
-        }
-
-        evaluatedGroupCount += 1;
-        evaluatedCandidateCount += 1;
-
-        let distance = weightedRgbDistanceFromChannels(
-          context.groupRed[groupIndex],
-          context.groupGreen[groupIndex],
-          context.groupBlue[groupIndex],
-          targetRed,
-          targetGreen,
-          targetBlue
-        );
-        distance += usefulnessCoefficient * context.usefulnessBySource[sourceIndex];
-        distance += nearWhiteCoefficient * context.groupNearWhiteByGroup[groupIndex];
-
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          bestIndex = sourceIndex;
-        }
-      }
-    }
-  } else {
-    for (let radius = 0; radius < context.bucketCount; radius += 1) {
-      forEachShellBucket(centerRed, centerGreen, centerBlue, radius, context.bucketCount, (key) => {
-        const bucketIndex = context.bucketEntryIndexByKey.get(key);
-        if (bucketIndex === undefined) {
-          return;
-        }
-
-        const groupEnd =
-          context.bucketGroupOffsetByBucket[bucketIndex] + context.bucketGroupCountByBucket[bucketIndex];
-        for (
-          let groupOffset = context.bucketGroupOffsetByBucket[bucketIndex];
-          groupOffset < groupEnd;
-          groupOffset += 1
-        ) {
-          const groupIndex = context.bucketGroupIndices[groupOffset];
-          if (context.groupRemainingCount[groupIndex] <= 0) {
-            continue;
-          }
-
-          const sourceIndex = preferMaxUsefulness
-            ? context.groupMaxDonorByGroup[groupIndex]
-            : context.groupMinDonorByGroup[groupIndex];
-          if (sourceIndex < 0) {
-            continue;
-          }
-
-          evaluatedGroupCount += 1;
-          evaluatedCandidateCount += 1;
-
-          let distance = weightedRgbDistanceFromChannels(
-            context.groupRed[groupIndex],
-            context.groupGreen[groupIndex],
-            context.groupBlue[groupIndex],
-            targetRed,
-            targetGreen,
-            targetBlue
-          );
-          distance += usefulnessCoefficient * context.usefulnessBySource[sourceIndex];
-          distance += nearWhiteCoefficient * context.groupNearWhiteByGroup[groupIndex];
-
-          if (distance < bestDistance) {
-            bestDistance = distance;
-            bestIndex = sourceIndex;
-          }
-        }
-      });
+  for (let i = 1; i < offsets.length; i++) offsets[i] += offsets[i - 1];
+  for (let i = 0; i < pixels.length; i++) order[--offsets[levels[i]]] = i;
+  let seed = 17;
+  for (let level = 0; level < offsets.length; level++) {
+    const start = offsets[level];
+    const end = offsets[level + 1] ?? order.length;
+    for (let i = end - 1; i > start; i--) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const j = start + Math.floor(seed / 4294967296 * (i - start + 1));
+      const tmp = order[i];
+      order[i] = order[j];
+      order[j] = tmp;
     }
   }
-
-  return {
-    sourceIndex: bestIndex,
-    evaluatedCandidateCount,
-    evaluatedGroupCount
-  };
+  return order;
 }
 
-function removeFromGroupedDonorState(context: MatchingSearchContext, sourceIndex: number) {
-  const groupIndex = context.donorGroupBySource[sourceIndex];
-  if (groupIndex < 0) {
-    return;
+function rankImages(source: Uint32Array, target: Uint32Array, bits: number, analysis?: TransformImageAnalysis) {
+  // With no source hue, RGB proximity can give saturated blue a lighter
+  // donor than white. Pair the two brightness distributions directly.
+  if (analysis && source.every(rgb => rgb === (rgb & 255) * 0x010101)) {
+    validateMatchingInputs(source, target, bits);
+    const order = brightnessOrder(source);
+    let next = 0;
+    return { donors: { take: () => order[next++], evaluated: order.length }, targetOrder: brightnessOrder(target) };
   }
-  const bucketIndex = context.donorBucketEntryBySource[sourceIndex];
-
-  const previousIndex = context.donorPrevByUsefulness[sourceIndex];
-  const nextIndex = context.donorNextByUsefulness[sourceIndex];
-
-  if (previousIndex !== -1) {
-    context.donorNextByUsefulness[previousIndex] = nextIndex;
-  } else {
-    context.groupMinDonorByGroup[groupIndex] = nextIndex;
-  }
-
-  if (nextIndex !== -1) {
-    context.donorPrevByUsefulness[nextIndex] = previousIndex;
-  } else {
-    context.groupMaxDonorByGroup[groupIndex] = previousIndex;
-  }
-
-  context.donorPrevByUsefulness[sourceIndex] = -1;
-  context.donorNextByUsefulness[sourceIndex] = -1;
-  const remainingCount = Math.max(0, context.groupRemainingCount[groupIndex] - 1);
-  context.groupRemainingCount[groupIndex] = remainingCount;
-  if (remainingCount === 0 && bucketIndex >= 0) {
-    context.bucketRemainingGroupCount[bucketIndex] = Math.max(
-      0,
-      context.bucketRemainingGroupCount[bucketIndex] - 1
-    );
-  }
-}
-
-function createFreeList(length: number): FreeListState {
-  const nextFree = new Int32Array(length);
-  const prevFree = new Int32Array(length);
-
-  for (let index = 0; index < length; index += 1) {
-    nextFree[index] = index + 1 < length ? index + 1 : -1;
-    prevFree[index] = index - 1;
-  }
-
-  return {
-    head: length > 0 ? 0 : -1,
-    nextFree,
-    prevFree
-  };
-}
-
-function removeFromFreeList(freeList: FreeListState, index: number) {
-  const previousIndex = freeList.prevFree[index];
-  const nextIndex = freeList.nextFree[index];
-
-  if (previousIndex !== -1) {
-    freeList.nextFree[previousIndex] = nextIndex;
-  } else {
-    freeList.head = nextIndex;
-  }
-
-  if (nextIndex !== -1) {
-    freeList.prevFree[nextIndex] = previousIndex;
-  }
-
-  freeList.nextFree[index] = -1;
-  freeList.prevFree[index] = -1;
-}
-
-function maybeReportProgress(
-  stage: 'ranking' | 'assigning',
-  completed: number,
-  total: number,
-  hooks?: TransformHooks,
-  message?: string
-) {
-  if (!hooks?.onStageProgress) {
-    return;
-  }
-
-  if (completed !== total && completed % PROGRESS_REPORT_INTERVAL !== 0) {
-    return;
-  }
-
-  hooks.onStageProgress(
-    stage,
-    completed / total,
-    message ?? `${stage[0].toUpperCase()}${stage.slice(1)}… ${completed}/${total}`
-  );
+  const { donors } = createMatchingSearchContext(source, target, bits, analysis);
+  return { donors, targetOrder: resolveTargetOrder(target.length, analysis) };
 }
 
 function computePackedPixelAssignment(
-  context: MatchingSearchContext,
+  donors: Pick<DonorTree, 'take' | 'evaluated'>,
   targetOrder: Uint32Array,
   hooks?: TransformHooks
 ): PackedMatchComputation {
-  const assignment = new Uint32Array(context.targetPacked.length);
-  const freeList = createFreeList(context.sourcePacked.length);
-  let shortlistHitCount = 0;
-  let fallbackCount = 0;
-  let evaluatedCandidateCount = 0;
-  let evaluatedGroupCount = 0;
+  const assignment = new Uint32Array(targetOrder.length);
 
   const assignStartedAt = nowMs();
   for (let orderedIndex = 0; orderedIndex < targetOrder.length; orderedIndex += 1) {
@@ -954,53 +500,30 @@ function computePackedPixelAssignment(
     }
 
     const targetIndex = targetOrder[orderedIndex];
-    const groupedResult = findBestGroupedSourceIndex(context, targetIndex);
-    evaluatedCandidateCount += groupedResult.evaluatedCandidateCount;
-    evaluatedGroupCount += groupedResult.evaluatedGroupCount;
+    assignment[targetIndex] = donors.take(targetIndex);
 
-    let sourceIndex = groupedResult.sourceIndex;
-    if (sourceIndex === -1) {
-      sourceIndex = freeList.head;
-      fallbackCount += 1;
-    } else {
-      shortlistHitCount += 1;
+    const completed = orderedIndex + 1;
+    if (completed === targetOrder.length || completed % PROGRESS_REPORT_INTERVAL === 0) {
+      hooks?.onProgress?.(completed, targetOrder.length);
+      hooks?.onStageProgress?.(
+        'assigning',
+        completed / targetOrder.length,
+        `Assigning donors… ${completed}/${targetOrder.length}`
+      );
     }
-
-    if (sourceIndex === -1) {
-      throw new TransformError('No unused pixels remained during matching.');
-    }
-
-    removeFromFreeList(freeList, sourceIndex);
-    removeFromGroupedDonorState(context, sourceIndex);
-    assignment[targetIndex] = sourceIndex;
-
-    if (
-      hooks?.onProgress &&
-      (orderedIndex + 1 === targetOrder.length || (orderedIndex + 1) % PROGRESS_REPORT_INTERVAL === 0)
-    ) {
-      hooks.onProgress(orderedIndex + 1, targetOrder.length);
-    }
-
-    maybeReportProgress(
-      'assigning',
-      orderedIndex + 1,
-      targetOrder.length,
-      hooks,
-      `Assigning donors… ${orderedIndex + 1}/${targetOrder.length}`
-    );
   }
   const assignMs = nowMs() - assignStartedAt;
 
   return {
     assignment,
     matcherStats: {
-      fallbackCount,
-      shortlistHitRate: targetOrder.length > 0 ? shortlistHitCount / targetOrder.length : 1,
-      shortlistHitCount,
+      fallbackCount: 0,
+      shortlistHitRate: 1,
+      shortlistHitCount: targetOrder.length,
       shortlistRequestCount: targetOrder.length,
-      evaluatedCandidateCount,
-      evaluatedGroupCount,
-      averageGroupsPerTarget: targetOrder.length > 0 ? evaluatedGroupCount / targetOrder.length : 0
+      evaluatedCandidateCount: donors.evaluated,
+      evaluatedGroupCount: donors.evaluated,
+      averageGroupsPerTarget: donors.evaluated / targetOrder.length
     },
     assignMs
   };
@@ -1013,9 +536,8 @@ export function matchPackedPixels(
   hooks?: TransformHooks,
   analysis?: TransformImageAnalysis
 ) {
-  const context = createMatchingSearchContext(sourcePacked, targetPacked, quantizationBits, analysis);
-  const targetOrder = resolveTargetOrder(targetPacked.length, analysis);
-  return computePackedPixelAssignment(context, targetOrder, hooks).assignment;
+  const { donors, targetOrder } = rankImages(sourcePacked, targetPacked, quantizationBits, analysis);
+  return computePackedPixelAssignment(donors, targetOrder, hooks).assignment;
 }
 
 export function buildResultPixels(source: PreparedImageData, assignment: Uint32Array) {
@@ -1052,11 +574,10 @@ export function transformPreparedImages(
   const targetPacked = packRgbPixels(target.pixels);
   hooks?.onStageProgress?.('ranking', 0, 'Prioritizing target regions…');
   const rankStartedAt = nowMs();
-  const context = createMatchingSearchContext(sourcePacked, targetPacked, quantizationBits, analysis);
-  const targetOrder = resolveTargetOrder(targetPacked.length, analysis);
+  const { donors, targetOrder } = rankImages(sourcePacked, targetPacked, quantizationBits, analysis);
   const rankMs = nowMs() - rankStartedAt;
   hooks?.onStageProgress?.('ranking', 1, 'Target prioritization complete.');
-  const packedMatch = computePackedPixelAssignment(context, targetOrder, hooks);
+  const packedMatch = computePackedPixelAssignment(donors, targetOrder, hooks);
   hooks?.onStageProgress?.('assigning', 1, 'Donor assignment complete.');
 
   const timingsMs: TransformStageTimingsMs = {

@@ -5,10 +5,11 @@ const http = require('node:http');
 const path = require('node:path');
 const { chromium, firefox, webkit } = require('playwright');
 const { startLocalStaticServer, waitForServer } = require('./lib/playwright-static');
+const { checkPhotoPairs } = require('./transform-photos-check');
 
 const ROOT = path.resolve(__dirname, '..');
 const requestedUrl = process.env.TRANSFORM_PREPARATION_URL || 'http://127.0.0.1:4173';
-const PRECOMPUTED = '**/pattern-face-balanced*.json*';
+const PRECOMPUTED = '**/photo-340-5822-balanced*.json*';
 
 async function openTransform(browser, baseUrl) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
@@ -46,7 +47,7 @@ async function checkResetAndRetry(browser, baseUrl) {
     await page.click('#transformResetBtn');
     await page.waitForFunction(() => /Load two images|built-in pair|Ready|Transform cancelled/i.test(
       document.getElementById('utilitiesApp')?.dataset.transformStatusMessage || ''));
-    await page.click('[data-demo-key="pattern-face"]');
+    await page.click('[data-demo-key="photo-340-5822"]');
     await page.click('#transformGenerateBtn');
     await waitForResult(page, 'retry same pair');
     assert(fetches >= 2, 'Retry joined an old pending precomputed promise');
@@ -95,7 +96,7 @@ async function startBodyStallProxy(baseUrl) {
       response.end('Invalid proxy path');
       return;
     }
-    if (/\/pattern-face-balanced[^/]*\.json$/.test(new URL(requestPath, upstreamUrl).pathname)) {
+    if (/\/photo-340-5822-balanced[^/]*\.json$/.test(new URL(requestPath, upstreamUrl).pathname)) {
       held = true;
       response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       response.write('{"metadata":');
@@ -134,6 +135,12 @@ async function checkOptionalFailures(browser, baseUrl) {
   for (const [label, action] of [
     ['404', route => route.fulfill({ status: 404, body: 'missing' })],
     ['malformed JSON', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{bad' })],
+    ['truncated assignment', async route => {
+      const original = await route.fetch();
+      const json = await original.json();
+      json.assignment = json.assignment.slice(0, -4);
+      await route.fulfill({ json });
+    }],
     ['offline', route => route.abort()]
   ]) {
     const { context, page } = await openTransform(browser, baseUrl);
@@ -141,6 +148,7 @@ async function checkOptionalFailures(browser, baseUrl) {
       await context.route(PRECOMPUTED, action);
       await page.click('#transformGenerateBtn');
       await waitForResult(page, `${label} fallback`);
+      assert.match(await page.textContent('#transformDuration'), /^\d+ ms$/, `${label} should compute a fresh result`);
     } finally {
       await context.close();
     }
@@ -149,11 +157,11 @@ async function checkOptionalFailures(browser, baseUrl) {
 
 async function checkDemoImageCancellation(browser, baseUrl) {
   const { context, page } = await openTransform(browser, baseUrl);
-  await page.locator('#transformPreset').selectOption('fast');
   let release;
   const held = new Promise(resolve => { release = resolve; });
   let requests = 0;
-  await context.route('**/assets/utilities/image-transform/pattern.png*', async route => {
+  await context.route('**/assets/utilities/image-transform/squirrel.webp*', async route => {
+    if (route.request().resourceType() === 'image') return route.continue();
     requests += 1;
     if (requests === 1) {
       await held;
@@ -163,15 +171,17 @@ async function checkDemoImageCancellation(browser, baseUrl) {
     }
   });
   try {
-    await page.click('#transformGenerateBtn');
+    // Swapping starts a live transform without the forward pair's prepared data.
+    await page.click('#transformSwapBtn');
     await page.waitForFunction(() => /Loading image data/i.test(
       document.getElementById('transformProgressText')?.textContent || ''));
     await page.click('.nav-back-btn');
     await page.waitForFunction(() => document.getElementById('utilitiesTitleView')?.hidden === false);
     await page.click('[data-utility="image-transform"]');
-    await page.click('[data-demo-key="source-target"]');
+    await page.click('[data-demo-key="photo-610-keef"]');
     await page.click('#transformGenerateBtn');
     await waitForResult(page, 'new pair after tool switch');
+    assert(requests > 0, 'Cancelled live image load was not intercepted');
     const resultId = await page.locator('#utilitiesApp').getAttribute('data-last-request-id');
     release();
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -185,19 +195,19 @@ async function checkDemoImageCancellation(browser, baseUrl) {
 
 async function checkDemoImageTimeout(browser, baseUrl) {
   const { context, page } = await openTransform(browser, baseUrl);
-  await page.locator('#transformPreset').selectOption('fast');
   let release;
   const held = new Promise(resolve => { release = resolve; });
   let intercepted = false;
-  const imagePattern = '**/assets/utilities/image-transform/pattern.png*';
+  const imagePattern = '**/assets/utilities/image-transform/squirrel.webp*';
   await context.route(imagePattern, async route => {
+    if (route.request().resourceType() === 'image') return route.continue();
     intercepted = true;
     await held;
     await route.abort().catch(() => {});
   });
   try {
     const started = Date.now();
-    await page.click('#transformGenerateBtn');
+    await page.click('#transformSwapBtn');
     await page.waitForFunction(() => /timed out/i.test(
       document.getElementById('utilitiesApp')?.dataset.transformStatusMessage || ''), null, { timeout: 16000 });
     assert(intercepted, 'Demo image request was not held');
@@ -207,6 +217,7 @@ async function checkDemoImageTimeout(browser, baseUrl) {
     await context.unroute(imagePattern);
     await page.click('#transformGenerateBtn');
     await waitForResult(page, 'retry after demo image timeout');
+    assert.match(await page.textContent('#transformDuration'), /^\d+ ms$/, 'Reverse should use the worker');
   } finally {
     release();
     await context.close();
@@ -228,6 +239,7 @@ async function run() {
     await checkOptionalFailures(browser, baseUrl);
     await checkDemoImageCancellation(browser, baseUrl);
     await checkDemoImageTimeout(browser, baseUrl);
+    await checkPhotoPairs(browser, baseUrl);
     console.log('Image preparation cancellation, deadlines, fallback and retry passed.');
   } finally {
     if (browser) await browser.close();

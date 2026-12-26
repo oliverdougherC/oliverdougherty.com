@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 
 import { createWorkerRequestHandler, type PreparedBitmapResult } from './workerRuntime';
+import { drawCover } from './imageGeometry';
 import { resolveOutputDimensions } from './transformCore';
 
 function drawBitmapToPixels(bitmap: ImageBitmap, width: number, height: number) {
@@ -10,23 +11,7 @@ function drawBitmapToPixels(bitmap: ImageBitmap, width: number, height: number) 
     throw new Error('Unable to create an offscreen 2D context.');
   }
 
-  const scale = Math.max(width / bitmap.width, height / bitmap.height);
-  const drawnWidth = bitmap.width * scale;
-  const drawnHeight = bitmap.height * scale;
-  const drawnX = (width - drawnWidth) / 2;
-  const drawnY = (height - drawnHeight) / 2;
-
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = 'high';
-  context.clearRect(0, 0, width, height);
-  context.drawImage(bitmap, drawnX, drawnY, drawnWidth, drawnHeight);
-  const imageData = context.getImageData(0, 0, width, height);
-
-  return {
-    width,
-    height,
-    pixels: imageData.data
-  };
+  return { width, height, pixels: drawCover(context, bitmap, width, height) };
 }
 
 async function prepareBitmaps(
@@ -39,11 +24,14 @@ async function prepareBitmaps(
   const targetOriginalWidth = targetBitmap.width;
   const targetOriginalHeight = targetBitmap.height;
   const outputSize = resolveOutputDimensions(targetOriginalWidth, targetOriginalHeight, maxDimension);
-  const source = drawBitmapToPixels(sourceBitmap, outputSize.width, outputSize.height);
-  const target = drawBitmapToPixels(targetBitmap, outputSize.width, outputSize.height);
-
-  sourceBitmap.close();
-  targetBitmap.close();
+  let source, target;
+  try {
+    source = drawBitmapToPixels(sourceBitmap, outputSize.width, outputSize.height);
+    target = drawBitmapToPixels(targetBitmap, outputSize.width, outputSize.height);
+  } finally {
+    sourceBitmap.close();
+    targetBitmap.close();
+  }
 
   return {
     source,

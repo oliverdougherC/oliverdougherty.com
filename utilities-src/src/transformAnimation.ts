@@ -17,8 +17,7 @@ export interface TransformAnimationState {
   sourcePixels: Uint8ClampedArray;
   finalPixels: Uint8ClampedArray;
   targetIndexBySource: Uint32Array;
-  tintStrengthBySource: Float32Array;
-  cheatedTargetPixels: Uint8Array;
+  drawPriorityBySource: Float64Array;
   positionPriorityScratch: Float32Array;
   sourceXBySource: Uint16Array;
   sourceYBySource: Uint16Array;
@@ -37,15 +36,6 @@ function easeInOutCubic(value: number) {
   return value < 0.5 ? 4 * value * value * value : 1 - Math.pow(-2 * value + 2, 3) / 2;
 }
 
-function smoothstep(value: number, start: number, end: number) {
-  if (start === end) {
-    return value >= end ? 1 : 0;
-  }
-
-  const normalized = clamp((value - start) / (end - start), 0, 1);
-  return normalized * normalized * (3 - 2 * normalized);
-}
-
 function buildTargetIndexBySource(assignment: Uint32Array) {
   const targetIndexBySource = new Uint32Array(assignment.length);
 
@@ -56,22 +46,13 @@ function buildTargetIndexBySource(assignment: Uint32Array) {
   return targetIndexBySource;
 }
 
-function buildTintStrengthBySource(targetIndexBySource: Uint32Array, tintStrengthByTarget: Float32Array) {
-  const tintStrengthBySource = new Float32Array(targetIndexBySource.length);
-
-  for (let sourceIndex = 0; sourceIndex < targetIndexBySource.length; sourceIndex += 1) {
-    tintStrengthBySource[sourceIndex] = tintStrengthByTarget[targetIndexBySource[sourceIndex]];
-  }
-
-  return tintStrengthBySource;
-}
-
 function mixChannel(sourceValue: number, finalValue: number, tintPhase: number) {
   return Math.round(sourceValue + (finalValue - sourceValue) * tintPhase);
 }
 
 export function createTransformAnimationState(input: TransformAnimationInput): TransformAnimationState {
   const targetIndexBySource = buildTargetIndexBySource(input.assignment);
+  const drawPriorityBySource = new Float64Array(targetIndexBySource.length);
   const sourceXBySource = new Uint16Array(targetIndexBySource.length);
   const sourceYBySource = new Uint16Array(targetIndexBySource.length);
   const targetXBySource = new Uint16Array(targetIndexBySource.length);
@@ -83,6 +64,15 @@ export function createTransformAnimationState(input: TransformAnimationInput): T
     sourceYBySource[sourceIndex] = Math.floor(sourceIndex / input.width);
     targetXBySource[sourceIndex] = targetIndex % input.width;
     targetYBySource[sourceIndex] = Math.floor(targetIndex / input.width);
+
+    // Travel distance and tie breaking never change when scrubbing or replaying.
+    const travelDistance = Math.abs(targetXBySource[sourceIndex] - sourceXBySource[sourceIndex])
+      + Math.abs(targetYBySource[sourceIndex] - sourceYBySource[sourceIndex]);
+    drawPriorityBySource[sourceIndex] =
+      (sourceIndex === targetIndex ? STATIONARY_PIXEL_PRIORITY : 0) +
+      DISTANCE_PRIORITY_OFFSET / (travelDistance + 1) +
+      input.tintStrengthByTarget[targetIndex] * TINT_PRIORITY_WEIGHT +
+      sourceIndex / (targetIndexBySource.length * STABLE_TIE_BREAKER_SCALE);
   }
 
   return {
@@ -91,8 +81,7 @@ export function createTransformAnimationState(input: TransformAnimationInput): T
     sourcePixels: input.sourcePixels,
     finalPixels: input.finalPixels,
     targetIndexBySource,
-    tintStrengthBySource: buildTintStrengthBySource(targetIndexBySource, input.tintStrengthByTarget),
-    cheatedTargetPixels: input.cheatedTargetPixels,
+    drawPriorityBySource,
     positionPriorityScratch: new Float32Array(input.assignment.length),
     sourceXBySource,
     sourceYBySource,
@@ -126,7 +115,8 @@ export function renderTransformAnimationPixels(
   state.positionPriorityScratch.fill(-1);
 
   const easedPhase = easeInOutCubic(resolvedPhase);
-  const tintPhaseBase = smoothstep(resolvedPhase, 0.28, 0.96);
+  // The render plan has already applied the donor-specific tint to finalPixels.
+  const tintPhase = clamp((resolvedPhase - 0.28) / (1 - 0.28), 0, 1);
 
   for (let sourceIndex = 0; sourceIndex < state.targetIndexBySource.length; sourceIndex += 1) {
     const targetIndex = state.targetIndexBySource[sourceIndex];
@@ -136,15 +126,9 @@ export function renderTransformAnimationPixels(
     const targetY = state.targetYBySource[sourceIndex];
     const currentX = Math.round(sourceX + (targetX - sourceX) * easedPhase);
     const currentY = Math.round(sourceY + (targetY - sourceY) * easedPhase);
-    const boundedX = clamp(currentX, 0, state.width - 1);
-    const boundedY = clamp(currentY, 0, state.height - 1);
-    const destinationIndex = boundedY * state.width + boundedX;
-    const travelDistance = Math.abs(targetX - sourceX) + Math.abs(targetY - sourceY);
-    const drawPriority =
-      (sourceIndex === targetIndex ? STATIONARY_PIXEL_PRIORITY : 0) +
-      DISTANCE_PRIORITY_OFFSET / (travelDistance + 1) +
-      state.tintStrengthBySource[sourceIndex] * TINT_PRIORITY_WEIGHT +
-      sourceIndex / (state.targetIndexBySource.length * STABLE_TIE_BREAKER_SCALE);
+    // The eased phase is in [0, 1], so both coordinates stay within the image.
+    const destinationIndex = currentY * state.width + currentX;
+    const drawPriority = state.drawPriorityBySource[sourceIndex];
 
     if (drawPriority < state.positionPriorityScratch[destinationIndex]) {
       continue;
@@ -154,8 +138,6 @@ export function renderTransformAnimationPixels(
 
     const sourceOffset = sourceIndex * 4;
     const targetOffset = targetIndex * 4;
-    const tintStrength = state.tintStrengthBySource[sourceIndex];
-    const tintPhase = tintPhaseBase * tintStrength;
     const writeOffset = destinationIndex * 4;
 
     destination[writeOffset] = mixChannel(state.sourcePixels[sourceOffset], state.finalPixels[targetOffset], tintPhase);
