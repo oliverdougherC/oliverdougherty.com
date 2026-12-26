@@ -237,14 +237,18 @@ export function weightedRgbDistanceFromChannels(
   rightBlue: number
 ) {
   const redMean = (leftRed + rightRed) >> 1;
-  const deltaRed = leftRed - rightRed;
-  const deltaGreen = leftGreen - rightGreen;
-  const deltaBlue = leftBlue - rightBlue;
+  return weightedRgbDistanceBound(leftRed - rightRed, leftGreen - rightGreen, leftBlue - rightBlue, redMean, redMean);
+}
 
+// The red weight increases with mean red, while the blue weight decreases.
+// Equal endpoints give the exact distance for one color.
+export function weightedRgbDistanceBound(
+  deltaRed: number, deltaGreen: number, deltaBlue: number, minRedMean: number, maxRedMean: number
+) {
   return (
-    (((512 + redMean) * deltaRed * deltaRed) >> 8) +
+    (((512 + minRedMean) * deltaRed * deltaRed) >> 8) +
     4 * deltaGreen * deltaGreen +
-    (((767 - redMean) * deltaBlue * deltaBlue) >> 8)
+    (((767 - maxRedMean) * deltaBlue * deltaBlue) >> 8)
   );
 }
 

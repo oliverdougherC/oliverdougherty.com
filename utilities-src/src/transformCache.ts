@@ -1,4 +1,5 @@
 import type { TransformPresetId } from './types';
+import { getPreset } from './presets';
 import type { TransformRenderPlan } from './transformRenderPlan';
 import type { ImageSelection } from './uiState';
 import type { WorkerSuccessMessage } from './workerTypes';
@@ -13,10 +14,10 @@ export interface CachedBuiltInTransform {
 
 export interface SerializedPrecomputedBuiltInTransform {
   metadata: WorkerSuccessMessage['metadata'];
+  version: 2;
+  checksum: number;
+  key: string;
   assignment: string;
-  finalPixels: string;
-  tintStrengthByTarget: string;
-  cheatedTargetPixels: string;
 }
 
 export interface HydratedPrecomputedBuiltInTransform {
@@ -45,7 +46,7 @@ function arrayBufferToBase64(buffer: ArrayBufferLike) {
 
 function base64ToArrayBuffer(value: string) {
   if (typeof Buffer !== 'undefined') {
-    const bytes = Uint8Array.from(Buffer.from(value, 'base64'));
+    const bytes = Buffer.from(value, 'base64');
     return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   }
 
@@ -54,7 +55,7 @@ function base64ToArrayBuffer(value: string) {
   for (let index = 0; index < binary.length; index += 1) {
     bytes[index] = binary.charCodeAt(index);
   }
-  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  return bytes.buffer;
 }
 
 export function buildBuiltInTransformCacheKey(
@@ -119,27 +120,84 @@ export function cloneCachedBuiltInTransform(
   };
 }
 
+// One record per target: 24-bit donor index, final RGB, and one byte of
+// collision priority tint. Final colors and the one-to-one mapping are exact.
+const RECORD_BYTES = 7;
+
+// Catch accidental damage to colors or tints even when the mapping is intact.
+function recordChecksum(bytes: Uint8Array) {
+  let hash = 2166136261;
+  for (let i = 0; i < bytes.length; i++) hash = Math.imul(hash ^ bytes[i], 16777619);
+  return hash >>> 0;
+}
+
 export function serializePrecomputedBuiltInTransform(
   message: WorkerSuccessMessage,
-  renderPlan: TransformRenderPlan
+  renderPlan: TransformRenderPlan,
+  key: string
 ): SerializedPrecomputedBuiltInTransform {
+  const donors = new Uint32Array(message.assignment);
+  const bytes = new Uint8Array(donors.length * RECORD_BYTES);
+  for (let i = 0, offset = 0; i < donors.length; i++, offset += RECORD_BYTES) {
+    bytes[offset] = donors[i];
+    bytes[offset + 1] = donors[i] >>> 8;
+    bytes[offset + 2] = donors[i] >>> 16;
+    bytes[offset + 3] = renderPlan.finalPixels[i * 4];
+    bytes[offset + 4] = renderPlan.finalPixels[i * 4 + 1];
+    bytes[offset + 5] = renderPlan.finalPixels[i * 4 + 2];
+    bytes[offset + 6] = Math.round(renderPlan.tintStrengthByTarget[i] * 255);
+  }
   return {
+    version: 2,
+    checksum: recordChecksum(bytes),
+    key,
     metadata: message.metadata,
-    assignment: arrayBufferToBase64(message.assignment),
-    finalPixels: arrayBufferToBase64(renderPlan.finalPixels.buffer),
-    tintStrengthByTarget: arrayBufferToBase64(renderPlan.tintStrengthByTarget.buffer),
-    cheatedTargetPixels: arrayBufferToBase64(renderPlan.cheatedTargetPixels.buffer)
+    assignment: arrayBufferToBase64(bytes.buffer)
   };
 }
 
 export function hydratePrecomputedBuiltInTransform(
-  serialized: SerializedPrecomputedBuiltInTransform
+  serialized: SerializedPrecomputedBuiltInTransform,
+  expectedKey: string
 ): HydratedPrecomputedBuiltInTransform {
+  const { metadata, assignment, key, version } = serialized;
+  const { outputWidth, outputHeight, pixelCount, presetId, timingsMs } = metadata;
+  const preset = getPreset(presetId);
+  if (
+    version !== 2 || !expectedKey || key !== expectedKey || !key.startsWith(presetId + '\u001f') ||
+    !preset || metadata.quantizationBits !== preset.quantizationBits ||
+    ![outputWidth, outputHeight].every(n => Number.isInteger(n) && n > 0 && n <= preset.maxDimension) ||
+    pixelCount !== outputWidth * outputHeight || typeof assignment !== 'string' ||
+    assignment.length !== 4 * Math.ceil(pixelCount * RECORD_BYTES / 3) ||
+    ![metadata.shortlistHitRate, metadata.averageGroupsPerTarget, timingsMs.decode, timingsMs.analyze,
+      timingsMs.rank, timingsMs.assign, timingsMs.total].every(Number.isFinite)
+  ) throw new Error('Incompatible demo cache.');
+
+  const bytes = new Uint8Array(base64ToArrayBuffer(assignment));
+  if (bytes.length !== pixelCount * RECORD_BYTES) throw new Error('Truncated demo cache.');
+  const donors = new Uint32Array(pixelCount);
+  const finalPixels = new Uint8ClampedArray(pixelCount * 4);
+  const tints = new Float32Array(pixelCount);
+  const corrected = new Uint8Array(pixelCount);
+  const seen = new Uint8Array(pixelCount);
+  for (let i = 0, offset = 0; i < pixelCount; i++, offset += RECORD_BYTES) {
+    const donor = bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16);
+    if (donor >= pixelCount || seen[donor]) throw new Error('Invalid demo pixel assignment.');
+    seen[donor] = 1;
+    donors[i] = donor;
+    finalPixels[4 * i] = bytes[offset + 3];
+    finalPixels[4 * i + 1] = bytes[offset + 4];
+    finalPixels[4 * i + 2] = bytes[offset + 5];
+    finalPixels[4 * i + 3] = 255;
+    tints[i] = bytes[offset + 6] / 255;
+    corrected[i] = tints[i] > 0.08 ? 1 : 0;
+  }
+  if (recordChecksum(bytes) !== serialized.checksum) throw new Error('Corrupt demo cache.');
   return {
-    metadata: serialized.metadata,
-    assignment: base64ToArrayBuffer(serialized.assignment),
-    finalPixels: base64ToArrayBuffer(serialized.finalPixels),
-    tintStrengthByTarget: base64ToArrayBuffer(serialized.tintStrengthByTarget),
-    cheatedTargetPixels: base64ToArrayBuffer(serialized.cheatedTargetPixels)
+    metadata,
+    assignment: donors.buffer,
+    finalPixels: finalPixels.buffer,
+    tintStrengthByTarget: tints.buffer,
+    cheatedTargetPixels: corrected.buffer
   };
 }

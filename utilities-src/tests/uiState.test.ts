@@ -1,17 +1,15 @@
 import { DEMOS, resolvePlaybackButtonLabel } from '@utilities/uiState';
 
 describe('utilities UI state', () => {
-  it('maps the source-target demo to Pattern and Lucki', () => {
-    expect(DEMOS['source-target']).toMatchObject({
-      source: { label: 'Pattern', url: '../../assets/utilities/image-transform/pattern.png' },
-      target: { label: 'Lucki', url: '../../assets/utilities/image-transform/lucki.jpeg' }
-    });
-  });
-
-  it('maps the face-pattern demo key to Pattern and Keef', () => {
-    expect(DEMOS['face-pattern']).toMatchObject({
-      source: { label: 'Pattern', url: '../../assets/utilities/image-transform/pattern.png' },
-      target: { label: 'Keef', url: '../../assets/utilities/image-transform/keef.jpeg' }
+  it.each([
+    ['photo-340-5822', 'Squirrel', 'squirrel.webp', 'Lightning', 'lightning.webp'],
+    ['photo-610-keef', 'Falls', 'falls.webp', 'Keef', 'keef.jpeg'],
+    ['photo-474-lucki', 'Lighthouse', 'lighthouse.webp', 'Lucki', 'lucki.jpeg']
+  ])('maps %s to the requested photos in order', (key, source, sourceFile, target, targetFile) => {
+    const base = '../../assets/utilities/image-transform/';
+    expect(DEMOS[key]).toMatchObject({
+      source: { label: source, url: base + sourceFile },
+      target: { label: target, url: base + targetFile }
     });
   });
 

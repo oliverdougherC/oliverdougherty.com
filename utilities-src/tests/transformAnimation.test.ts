@@ -51,6 +51,20 @@ function renderFrame(state: ReturnType<typeof createTransformAnimationState>, ph
 }
 
 describe('transform animation', () => {
+  it('approaches a partially tinted final pixel continuously without applying tint twice', () => {
+    const state = createTransformAnimationState({
+      width: 1, height: 1,
+      sourcePixels: new Uint8ClampedArray([0, 255, 0, 255]),
+      finalPixels: new Uint8ClampedArray([128, 127, 64, 255]),
+      assignment: new Uint32Array([0]),
+      tintStrengthByTarget: new Float32Array([0.5]),
+      cheatedTargetPixels: new Uint8Array([1]),
+      preset: getPreset('balanced')
+    });
+    expect(renderFrame(state, 0.64)).toEqual(new Uint8ClampedArray([64, 191, 32, 255]));
+    expect(totalAbsoluteDifference(renderFrame(state, 0.999), renderFrame(state, 1))).toBeLessThanOrEqual(3);
+  });
+
   it('starts from the source image and ends on the final reconstruction', () => {
     const source = imageFromRgbTriples(
       [

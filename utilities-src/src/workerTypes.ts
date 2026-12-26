@@ -1,3 +1,4 @@
+import type { TransformRenderPlan } from './transformRenderPlan';
 import type { PreparedImageTransfer, TransformMetadata, TransformPresetId } from './types';
 
 export interface TransformBitmapRequest {
@@ -53,6 +54,6 @@ export interface WorkerCancelledMessage {
 
 export type WorkerResponse =
   | WorkerProgressMessage
-  | WorkerSuccessMessage
+  | (WorkerSuccessMessage & { renderPlan: TransformRenderPlan })
   | WorkerErrorMessage
   | WorkerCancelledMessage;

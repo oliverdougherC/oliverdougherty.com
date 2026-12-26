@@ -1,3 +1,4 @@
+import { buildTransformRenderPlan } from './transformRenderPlan';
 import { getPreset } from './presets';
 import { transformPreparedImages } from './transformCore';
 import type { PreparedImageData, PreparedImageTransfer, TransformMetadata } from './types';
@@ -135,23 +136,19 @@ export function createWorkerRequestHandler(options: {
         }
       });
 
-      let workerCount = 1;
-      let matcherStrategy = result.matcherStrategy;
-      let fallbackCount = result.matcherStats.fallbackCount;
-      let shortlistHitRate = result.matcherStats.shortlistHitRate;
-      let evaluatedCandidateCount = result.matcherStats.evaluatedCandidateCount;
-      let evaluatedGroupCount = result.matcherStats.evaluatedGroupCount;
-      let averageGroupsPerTarget = result.matcherStats.averageGroupsPerTarget;
-      let timingsMs = {
-        ...result.timingsMs,
-        decode: decodeMs,
-        total: decodeMs + result.timingsMs.total
-      };
-      let assignment = result.assignment;
-
       if (isCancelled()) {
         throw new CancelledTransformError();
       }
+
+      const { assignment, matcherStrategy, workerCount, matcherStats } = result;
+      const renderPlan = buildTransformRenderPlan(
+        preparedSource, preparedTarget, assignment, preset.quantizationBits, result.analysis
+      );
+      const timingsMs = {
+        ...result.timingsMs,
+        decode: decodeMs,
+        total: performance.now() - decodeStartedAt
+      };
 
       const metadata: TransformMetadata = {
         presetId: preset.id,
@@ -168,11 +165,11 @@ export function createWorkerRequestHandler(options: {
         processingMs: timingsMs.total,
         timingsMs,
         matcherStrategy,
-        fallbackCount,
-        shortlistHitRate,
-        evaluatedCandidateCount,
-        evaluatedGroupCount,
-        averageGroupsPerTarget,
+        fallbackCount: matcherStats.fallbackCount,
+        shortlistHitRate: matcherStats.shortlistHitRate,
+        evaluatedCandidateCount: matcherStats.evaluatedCandidateCount,
+        evaluatedGroupCount: matcherStats.evaluatedGroupCount,
+        averageGroupsPerTarget: matcherStats.averageGroupsPerTarget,
         workerCount
       };
 
@@ -189,16 +186,19 @@ export function createWorkerRequestHandler(options: {
         targetScaled
       );
 
+      const assignmentBuffer = arrayBufferLikeToArrayBuffer(assignment.buffer);
       options.postMessage(
         {
           type: 'success',
           requestId,
           source: sourceTransfer,
           target: targetTransfer,
-          assignment: arrayBufferLikeToArrayBuffer(assignment.buffer),
+          assignment: assignmentBuffer,
+          renderPlan,
           metadata
         },
-        [sourceTransfer.pixels, targetTransfer.pixels, arrayBufferLikeToArrayBuffer(assignment.buffer)]
+        [sourceTransfer.pixels, targetTransfer.pixels, assignmentBuffer,
+          renderPlan.finalPixels.buffer, renderPlan.tintStrengthByTarget.buffer, renderPlan.cheatedTargetPixels.buffer]
       );
     } catch (error) {
       if (error instanceof CancelledTransformError) {

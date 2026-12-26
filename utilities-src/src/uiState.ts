@@ -9,24 +9,26 @@ export interface ImageSelection {
 }
 
 export const TRANSFORM_DEMO_ASSET_URLS = {
-  pattern: '../../assets/utilities/image-transform/pattern.png',
-  face: '../../assets/utilities/image-transform/face.png',
   lucki: '../../assets/utilities/image-transform/lucki.jpeg',
-  keef: '../../assets/utilities/image-transform/keef.jpeg'
+  keef: '../../assets/utilities/image-transform/keef.jpeg',
+  squirrel: '../../assets/utilities/image-transform/squirrel.webp',
+  lightning: '../../assets/utilities/image-transform/lightning.webp',
+  falls: '../../assets/utilities/image-transform/falls.webp',
+  lighthouse: '../../assets/utilities/image-transform/lighthouse.webp'
 } as const;
 
 export const DEMOS: Record<string, { source: ImageSelection; target: ImageSelection }> = {
-  'pattern-face': {
-    source: { kind: 'demo', label: 'Pattern', url: TRANSFORM_DEMO_ASSET_URLS.pattern },
-    target: { kind: 'demo', label: 'Face', url: TRANSFORM_DEMO_ASSET_URLS.face }
+  'photo-340-5822': {
+    source: { kind: 'demo', label: 'Squirrel', url: TRANSFORM_DEMO_ASSET_URLS.squirrel },
+    target: { kind: 'demo', label: 'Lightning', url: TRANSFORM_DEMO_ASSET_URLS.lightning }
   },
-  'source-target': {
-    source: { kind: 'demo', label: 'Pattern', url: TRANSFORM_DEMO_ASSET_URLS.pattern },
-    target: { kind: 'demo', label: 'Lucki', url: TRANSFORM_DEMO_ASSET_URLS.lucki }
-  },
-  'face-pattern': {
-    source: { kind: 'demo', label: 'Pattern', url: TRANSFORM_DEMO_ASSET_URLS.pattern },
+  'photo-610-keef': {
+    source: { kind: 'demo', label: 'Falls', url: TRANSFORM_DEMO_ASSET_URLS.falls },
     target: { kind: 'demo', label: 'Keef', url: TRANSFORM_DEMO_ASSET_URLS.keef }
+  },
+  'photo-474-lucki': {
+    source: { kind: 'demo', label: 'Lighthouse', url: TRANSFORM_DEMO_ASSET_URLS.lighthouse },
+    target: { kind: 'demo', label: 'Lucki', url: TRANSFORM_DEMO_ASSET_URLS.lucki }
   }
 };
 

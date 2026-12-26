@@ -36,8 +36,8 @@ function totalAbsoluteDifference(left: Uint8ClampedArray, right: Uint8ClampedArr
 describe('transform core', () => {
   it('resolves bounded dimensions while preserving aspect ratio', () => {
     expect(resolveOutputDimensions(2400, 1200, getPreset('balanced').maxDimension)).toEqual({
-      width: 384,
-      height: 192
+      width: 448,
+      height: 224
     });
   });
 
@@ -68,6 +68,52 @@ describe('transform core', () => {
 
     expect(Array.from(first)).toEqual(Array.from(second));
     expect(new Set(Array.from(first)).size).toBe(first.length);
+  });
+
+  it.each([
+    [16, 543825769],
+    [64, 3924454223]
+  ])('preserves the original donor assignment on a full-color fixture with side %i', (side, expected) => {
+    const image = (seed: number) => {
+      const pixels = new Uint8ClampedArray(side * side * 4);
+      for (let i = 0; i < pixels.length; i += 4) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        pixels[i] = seed >>> 24;
+        pixels[i + 1] = (seed >>> 16) & 255;
+        pixels[i + 2] = (seed >>> 8) & 255;
+        pixels[i + 3] = 255;
+      }
+      return { width: side, height: side, pixels };
+    };
+    const result = transformPreparedImages(image(1), image(42), 5);
+    // Compact fingerprint of the complete previous assignment in both search modes.
+    const fingerprint = result.assignment.reduce((hash, donor) => Math.imul(hash ^ donor, 16777619) >>> 0, 2166136261);
+    expect(fingerprint).toBe(expected);
+    expect(new Set(result.assignment).size).toBe(side * side);
+    expect(result.matcherStats.fallbackCount).toBe(0);
+    expect(result.matcherStats.averageGroupsPerTarget).toBeLessThan(16);
+  });
+
+  it('keeps single-color donors available until exhausted and honors cancellation between progress updates', () => {
+    const source = new Uint32Array(512).fill(0xff00ff);
+    const target = new Uint32Array(512).fill(0x00ff00);
+    const assignment = matchPackedPixels(source, target, 5);
+    expect(assignment.every((donor, index) => donor === index)).toBe(true);
+
+    let completed = 0;
+    expect(() => matchPackedPixels(source, target, 5, {
+      onProgress: count => { completed = count; },
+      isCancelled: () => completed > 0
+    })).toThrow('Transform cancelled');
+    expect(completed).toBe(256);
+  });
+
+  it('breaks score ties by original bucket then group order even if the tree visits colors in reverse', () => {
+    const source = new Uint32Array([0x008100, 0x007f00, 0x008100]);
+    const target = new Uint32Array([0x008000, 0x008000, 0x008000]);
+    // Both donors are one green unit away. At 8 bits the buckets are
+    // equally distant, so the first encountered bucket wins twice.
+    expect(Array.from(matchPackedPixels(source, target, 8))).toEqual([0, 2, 1]);
   });
 
   it('builds a final image with every source pixel placed once', () => {
